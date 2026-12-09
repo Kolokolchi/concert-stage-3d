@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Сцена · Three.js</title>
+  <meta name="description" content="Концертная сцена в браузере: ферма со светом, line array, LED-экран, бэклайн и пульт управления.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23111'/%3E%3Cpath d='M16 6 9 26h14z' fill='%23ff6a1a' opacity='.85'/%3E%3Ccircle cx='16' cy='6' r='3' fill='%23ffd21a'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="src/style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./node_modules/three/build/three.module.js",
+        "three/addons/": "./node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="hud">
+    <div class="hud-row">
+      <span id="beat-dot"></span>
+      <span id="hud-bpm">124 BPM</span>
+      <span id="hud-scene">—</span>
+      <span id="hud-fps"></span>
+    </div>
+    <div class="hud-hint">ЛКМ — вращать · ПКМ — сдвиг · колесо — зум · <b>H</b> — пульт · <b>Пробел</b> — авто-шоу · <b>B</b>/<b>S</b> — блайндер/строб · <b>1–8</b> — сцены · <b>X</b> — блэкаут · <b>T</b> — tap · <b>C</b> — ракурс</div>
+  </div>
+
+  <aside id="panel"></aside>
+  <button id="panel-toggle" title="Показать/скрыть пульт (H)">☰</button>
+
+  <div id="loader">Собираем сцену…</div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

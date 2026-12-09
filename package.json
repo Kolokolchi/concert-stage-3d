@@ -1,0 +1,17 @@
+{
+  "name": "dos-stage",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Концертная сцена на Three.js: ферма, световые приборы, line array, LED-экран, бэклайн и пульт управления",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node scripts/check.mjs",
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/build.mjs && node server.mjs dist 5181",
+    "deploy": "node scripts/deploy.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  }
+}
