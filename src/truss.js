@@ -15,6 +15,7 @@ export class TrussBuilder {
     this.tubes = [];
     this.blocks = [];
     this.plates = [];
+    this.meters = 0; // погонные метры фермы — для спецификации
   }
 
   tube(a, b, r) {
@@ -25,6 +26,7 @@ export class TrussBuilder {
   segment(a, b) {
     const dir = new THREE.Vector3().subVectors(b, a);
     const len = dir.length();
+    this.meters += len;
     dir.normalize();
     const hint = Math.abs(dir.y) > 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
     const u = new THREE.Vector3().crossVectors(dir, hint).normalize();
@@ -59,9 +61,10 @@ export class TrussBuilder {
   }
 
   /** Вертикальная башня ground support с опорной плитой и аутригерами. */
-  tower(x, z, height) {
+  tower(x, z, height, { outriggers = true } = {}) {
     this.plates.push(new THREE.Vector3(x, 0.02, z));
     this.segment(new THREE.Vector3(x, 0.08, z), new THREE.Vector3(x, height - this.size / 2 - 0.02, z));
+    if (!outriggers) return;
     const out = 0.9;
     const h = this.size / 2;
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -82,20 +85,22 @@ export class TrussBuilder {
     const p = new THREE.Vector3();
     const d = new THREE.Vector3();
 
-    const tubeGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
-    const tubes = new THREE.InstancedMesh(tubeGeo, M.alu, this.tubes.length);
-    this.tubes.forEach((t, i) => {
-      d.subVectors(t.b, t.a);
-      const len = d.length();
-      d.normalize();
-      q.setFromUnitVectors(UP, d);
-      p.addVectors(t.a, t.b).multiplyScalar(0.5);
-      s.set(t.r, len, t.r);
-      m.compose(p, q, s);
-      tubes.setMatrixAt(i, m);
-    });
-    tubes.computeBoundingSphere();
-    group.add(tubes);
+    if (this.tubes.length) {
+      const tubeGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+      const tubes = new THREE.InstancedMesh(tubeGeo, M.alu, this.tubes.length);
+      this.tubes.forEach((t, i) => {
+        d.subVectors(t.b, t.a);
+        const len = d.length();
+        d.normalize();
+        q.setFromUnitVectors(UP, d);
+        p.addVectors(t.a, t.b).multiplyScalar(0.5);
+        s.set(t.r, len, t.r);
+        m.compose(p, q, s);
+        tubes.setMatrixAt(i, m);
+      });
+      tubes.computeBoundingSphere();
+      group.add(tubes);
+    }
 
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
     if (this.blocks.length) {
@@ -123,53 +128,92 @@ export class TrussBuilder {
 }
 
 /**
- * Конструкция над сценой: 4 башни + крыша-рамка + средняя ферма + крылья под line array.
- * Возвращает группу и ключевые координаты для навески приборов.
+ * Конструкция над сценой по типу:
+ *  goal  — ворота: 2 передние башни + передняя ферма;
+ *  roof  — крыша: 4 башни, рамка и средняя ферма;
+ *  wings — крыша + крылья с башнями под подвес line array.
+ * Башни (видны на плане) и верхняя часть (скрывается на плане) собираются раздельно.
  */
-export function buildRig({ halfX = 7, halfZ = 6.8, height = 9.2, midZ = 1.0, wingX = 11 } = {}) {
-  const tb = new TrussBuilder();
-  const s = tb.size / 2 + 0.02;
+export function buildRig(t) {
+  const ground = new TrussBuilder();
+  const over = new TrussBuilder();
+  const { height: H, halfX, halfZ, midZ, wingX } = t;
+  const s = ground.size / 2 + 0.02;
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
-  // Башни
-  for (const x of [-halfX, halfX]) for (const z of [-halfZ, halfZ]) tb.tower(x, z, height);
-  // Башни крыльев PA
-  for (const x of [-wingX, wingX]) tb.tower(x, halfZ, height);
+  const towers = [[-halfX, halfZ], [halfX, halfZ]];
+  if (t.roof) towers.push([-halfX, -halfZ], [halfX, -halfZ]);
+  if (t.wings) towers.push([-wingX, halfZ], [wingX, halfZ]);
+  for (const [x, z] of towers) {
+    ground.tower(x, z, H);
+    over.block(V(x, H, z));
+  }
 
-  // Углы
-  for (const x of [-halfX, halfX]) for (const z of [-halfZ, halfZ]) tb.block(V(x, height, z));
-  for (const x of [-wingX, wingX]) tb.block(V(x, height, halfZ));
+  over.segment(V(-halfX + s, H, halfZ), V(halfX - s, H, halfZ));
+  if (t.roof) {
+    over.segment(V(-halfX + s, H, -halfZ), V(halfX - s, H, -halfZ));
+    over.segment(V(-halfX, H, -halfZ + s), V(-halfX, H, halfZ - s));
+    over.segment(V(halfX, H, -halfZ + s), V(halfX, H, halfZ - s));
+    over.segment(V(-halfX + s, H, midZ), V(halfX - s, H, midZ));
+  }
+  if (t.wings) {
+    over.segment(V(-halfX - s, H, halfZ), V(-wingX + s, H, halfZ));
+    over.segment(V(halfX + s, H, halfZ), V(wingX - s, H, halfZ));
+  }
 
-  // Крыша: фронт, зад, бока
-  tb.segment(V(-halfX + s, height, halfZ), V(halfX - s, height, halfZ));
-  tb.segment(V(-halfX + s, height, -halfZ), V(halfX - s, height, -halfZ));
-  tb.segment(V(-halfX, height, -halfZ + s), V(-halfX, height, halfZ - s));
-  tb.segment(V(halfX, height, -halfZ + s), V(halfX, height, halfZ - s));
-  // Средняя ферма
-  tb.segment(V(-halfX + s, height, midZ), V(halfX - s, height, midZ));
-  // Крылья PA
-  tb.segment(V(-halfX - s, height, halfZ), V(-wingX + s, height, halfZ));
-  tb.segment(V(halfX + s, height, halfZ), V(wingX - s, height, halfZ));
-
-  const group = tb.build();
+  const group = new THREE.Group();
+  group.name = 'rig';
+  const groundMesh = ground.build();
+  const overMesh = over.build();
+  group.add(groundMesh, overMesh);
 
   // Моторы (лебёдки) над углами
   const hoistGeo = new THREE.BoxGeometry(0.28, 0.36, 0.26);
-  for (const x of [-halfX, halfX]) {
-    for (const z of [-halfZ, halfZ]) {
-      const hoist = new THREE.Mesh(hoistGeo, M.black);
-      hoist.position.set(x + (x > 0 ? 0.36 : -0.36), height + 0.55, z);
-      group.add(hoist);
-    }
+  for (const [x, z] of towers) {
+    if (Math.abs(x) > halfX + 0.01) continue;
+    const hoist = new THREE.Mesh(hoistGeo, M.black);
+    hoist.position.set(x + (x > 0 ? 0.36 : -0.36), H + 0.55, z);
+    overMesh.add(hoist);
   }
 
   return {
+    ...t,
     group,
-    bottom: height - tb.size / 2, // нижний пояс — точка подвеса
-    height,
-    halfX,
-    halfZ,
-    midZ,
-    wingX,
+    overhead: [overMesh],
+    bottom: H - ground.size / 2, // нижний пояс — точка подвеса
+    meters: Math.round(ground.meters + over.meters),
+    towers: towers.length,
   };
+}
+
+/**
+ * Отдельная ферменная конструкция: «ворота» из двух башен и ригеля (рама LED)
+ * или одиночная башня с выносной консолью (PA-тауэр).
+ */
+export function buildGate(halfW, height, { z = 0 } = {}) {
+  const tb = new TrussBuilder({ size: 0.3, chordR: 0.02, braceR: 0.009 });
+  const s = tb.size / 2 + 0.02;
+  for (const x of [-halfW, halfW]) {
+    tb.tower(x, z, height, { outriggers: false });
+    tb.block(new THREE.Vector3(x, height, z));
+  }
+  tb.segment(new THREE.Vector3(-halfW + s, height, z), new THREE.Vector3(halfW - s, height, z));
+  const group = tb.build();
+  // опорные «лыжи» вместо аутригеров — за экраном
+  const footGeo = new THREE.BoxGeometry(0.2, 0.06, 1.6);
+  for (const x of [-halfW, halfW]) {
+    const foot = new THREE.Mesh(footGeo, M.darkSteel);
+    foot.position.set(x, 0.03, z - 0.3);
+    group.add(foot);
+  }
+  return { group, meters: Math.round(tb.meters) };
+}
+
+export function buildTowerWithBoom(height, boom = 1.4) {
+  const tb = new TrussBuilder({ size: 0.4 });
+  const s = tb.size / 2 + 0.02;
+  tb.tower(0, 0, height);
+  tb.block(new THREE.Vector3(0, height, 0));
+  tb.segment(new THREE.Vector3(0, height, s), new THREE.Vector3(0, height, boom));
+  return { group: tb.build(), meters: Math.round(tb.meters) };
 }

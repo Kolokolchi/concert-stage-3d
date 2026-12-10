@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { M } from './materials.js';
-import { STAGE } from './stage.js';
+import { clamp } from './util.js';
 
 const DEG = Math.PI / 180;
 
@@ -329,74 +329,200 @@ function wedge() {
   return g;
 }
 
-// ---------- Сборка бэклайна ----------
+// ---------- Подиумы, DJ, трибуна ----------
 
-export function buildBackline() {
+function riser(w, d, h) {
   const g = new THREE.Group();
-  g.name = 'backline';
-  const H = STAGE.height;
-  const R = STAGE.riser;
-
-  const kit = buildDrumKit();
-  kit.position.set(0, H + R.h, R.z + 0.1);
-  g.add(kit);
-
-  const left = guitarStack(2);
-  left.position.set(-3.1, H, -4.1);
-  left.rotation.y = 8 * DEG;
-  g.add(left);
-  const right = guitarStack(2);
-  right.position.set(3.1, H, -4.1);
-  right.rotation.y = -8 * DEG;
-  g.add(right);
-
-  const bass = bassRig();
-  bass.position.set(4.65, H, -3.9);
-  bass.rotation.y = -14 * DEG;
-  g.add(bass);
-
-  const keys = keyboardRig();
-  keys.position.set(-4.3, H, -0.6);
-  keys.rotation.y = 28 * DEG;
-  g.add(keys);
-
-  const g1 = guitarOnStand(0xb3261e);
-  g1.position.set(-2.3, H, -3.3);
-  g1.rotation.y = 12 * DEG;
-  g.add(g1);
-  const g2 = guitarOnStand(0xe8dfc8);
-  g2.position.set(2.35, H, -3.3);
-  g2.rotation.y = -12 * DEG;
-  g.add(g2);
-
-  // Микрофоны: солист в центре, бэк-вокал по бокам и у клавиш
-  const mics = [
-    [0, 3.75, 0],
-    [3.1, 2.9, -10],
-    [-3.1, 2.9, 10],
-    [-3.8, 0.15, 28],
-  ];
-  for (const [x, z, rot] of mics) {
-    const m = micStand();
-    m.position.set(x, H, z);
-    m.rotation.y = Math.PI + rot * DEG; // штанга в сторону исполнителя
-    g.add(m);
-  }
-
-  // Мониторы вдоль края сцены, смотрят на исполнителей
-  const wedges = [
-    [-0.45, 4.85, 6],
-    [0.45, 4.85, -6],
-    [3.1, 4.2, -12],
-    [-3.1, 4.2, 12],
-    [-4.0, 1.3, 30],
-  ];
-  for (const [x, z, rot] of wedges) {
-    const w = wedge();
-    w.position.set(x, H, z);
-    w.rotation.y = rot * DEG;
-    g.add(w);
-  }
-
+  g.add(mesh(new THREE.BoxGeometry(w, h, d), M.carpet, 0, h / 2, 0));
+  g.add(mesh(new THREE.BoxGeometry(w + 0.02, h - 0.04, d + 0.02), M.skirt, 0, h / 2 - 0.02, 0));
   return g;
+}
+
+/** Диджейский стол: два плеера, микшер, ноутбук, мониторы. Диджей стоит со стороны −Z, лицом в зал. */
+function djBooth(accentMat) {
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.BoxGeometry(2.4, 1.0, 0.06), M.black, 0, 0.5, 0.42));
+  const strip = mesh(new THREE.BoxGeometry(2.3, 0.05, 0.01), accentMat, 0, 0.82, 0.455);
+  g.add(strip);
+  g.add(mesh(new THREE.BoxGeometry(2.4, 0.06, 0.9), M.black, 0, 1.0, 0));
+  for (const x of [-1.2, 1.2]) g.add(mesh(new THREE.BoxGeometry(0.06, 1.0, 0.9), M.black, x, 0.5, 0));
+  const platterGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.012, 28);
+  const displayMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 0.7, 1.6) });
+  for (const x of [-0.6, 0.6]) {
+    g.add(mesh(new THREE.BoxGeometry(0.32, 0.1, 0.42), M.plastic, x, 1.08, -0.05));
+    g.add(mesh(platterGeo, M.chrome, x, 1.137, -0.08));
+    const disp = mesh(new THREE.PlaneGeometry(0.12, 0.06), displayMat, x, 1.132, 0.1);
+    disp.rotation.x = -Math.PI / 2;
+    g.add(disp);
+  }
+  g.add(mesh(new THREE.BoxGeometry(0.34, 0.1, 0.42), M.plastic, 0, 1.08, -0.05));
+  const knobGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.02, 10);
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) g.add(mesh(knobGeo, M.knob, -0.11 + i * 0.075, 1.14, -0.2 + j * 0.07));
+  // ноутбук на подставке экраном к диджею
+  g.add(mesh(new THREE.BoxGeometry(0.34, 0.02, 0.24), M.steel, 0, 1.22, 0.28));
+  g.add(rod(new THREE.Vector3(0, 1.03, 0.28), new THREE.Vector3(0, 1.21, 0.28), 0.02, M.steel));
+  const screen = mesh(new THREE.PlaneGeometry(0.32, 0.2), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.7, 0.75, 1.3) }), 0, 1.34, 0.4);
+  screen.rotation.set(-0.25, Math.PI, 0);
+  g.add(screen);
+  // мониторы диджея на стойках, развёрнуты к нему
+  for (const s of [-1, 1]) {
+    const mon = new THREE.Group();
+    mon.add(mesh(new THREE.BoxGeometry(0.3, 0.45, 0.32), M.speaker, 0, 0.225, 0));
+    mon.add(mesh(new THREE.PlaneGeometry(0.26, 0.4), M.grille, 0, 0.225, 0.162));
+    mon.position.set(s * 1.55, 1.0, -0.1);
+    mon.rotation.y = Math.PI + s * 0.5;
+    g.add(mon);
+    g.add(rod(new THREE.Vector3(s * 1.55, 0.02, -0.1), new THREE.Vector3(s * 1.55, 1.0, -0.1), 0.02, M.black));
+    tripod(g, s * 1.55, -0.1, 0.35, 0.3, M.black);
+  }
+  return g;
+}
+
+function stool() {
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.06, 20), M.black, 0, 0.74, 0));
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    g.add(rod(new THREE.Vector3(Math.cos(a) * 0.1, 0.72, Math.sin(a) * 0.1), new THREE.Vector3(Math.cos(a) * 0.24, 0.01, Math.sin(a) * 0.24), 0.012, M.darkSteel));
+  }
+  const ring = mesh(new THREE.TorusGeometry(0.2, 0.01, 6, 20), M.darkSteel, 0, 0.3, 0);
+  ring.rotation.x = Math.PI / 2;
+  g.add(ring);
+  return g;
+}
+
+function lectern(accentMat) {
+  const g = new THREE.Group();
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.22, 0);
+  shape.lineTo(0.22, 0);
+  shape.lineTo(0.26, 1.08);
+  shape.lineTo(-0.26, 1.16);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.66, bevelEnabled: false });
+  geo.rotateY(Math.PI / 2);
+  geo.translate(-0.33, 0, 0);
+  // профиль по Z: передняя стенка (в зал, +Z) ниже, наклонный пюпитр к выступающему
+  const body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x1f2026, roughness: 0.4, metalness: 0.3 }));
+  g.add(body);
+  g.add(mesh(new THREE.BoxGeometry(0.5, 0.12, 0.01), accentMat, 0, 0.75, 0.265));
+  const neck = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 1.12, 0.1),
+    new THREE.Vector3(0, 1.3, 0.05),
+    new THREE.Vector3(0, 1.38, -0.12),
+  ]);
+  g.add(new THREE.Mesh(new THREE.TubeGeometry(neck, 12, 0.006, 6), M.black));
+  g.add(mesh(new THREE.CylinderGeometry(0.012, 0.01, 0.07, 10), M.black, 0, 1.38, -0.15));
+  return g;
+}
+
+function lounge() {
+  const g = new THREE.Group();
+  const fabric = new THREE.MeshStandardMaterial({ color: 0x2a2e3e, roughness: 0.95 });
+  const chair = () => {
+    const c = new THREE.Group();
+    c.add(mesh(new THREE.BoxGeometry(0.8, 0.42, 0.75), fabric, 0, 0.21, 0));
+    c.add(mesh(new THREE.BoxGeometry(0.8, 0.55, 0.15), fabric, 0, 0.62, -0.3));
+    for (const x of [-0.34, 0.34]) c.add(mesh(new THREE.BoxGeometry(0.12, 0.22, 0.75), fabric, x, 0.53, 0));
+    return c;
+  };
+  const a = chair();
+  a.position.set(-0.8, 0, 0);
+  a.rotation.y = 0.45;
+  const b = chair();
+  b.position.set(0.8, 0, 0);
+  b.rotation.y = -0.45;
+  g.add(a, b);
+  g.add(mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.04, 24), M.chrome, 0, 0.45, 0.3));
+  g.add(mesh(new THREE.CylinderGeometry(0.03, 0.12, 0.43, 12), M.chrome, 0, 0.215, 0.3));
+  return g;
+}
+
+// ---------- Сборка бэклайна по пресету ----------
+
+/**
+ * Пресет бэклайна → список перемещаемых предметов.
+ * home — позиция по умолчанию (x, z) на сцене, homeRot — угол в градусах.
+ */
+export function buildBackline(type, S, riserOn) {
+  const items = [];
+  const accents = [];
+  const accentMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+  accents.push(accentMat);
+  const { hw, front: f, back: b, D } = S;
+  const add = (id, label, object, x, z, rot = 0, extra = {}) => items.push({ id, label, cat: 'Сцена', object, surface: 'stage', home: [x, z], homeRot: rot, ...extra });
+
+  if (type === 'band' || type === 'dj') {
+    const rw = type === 'dj' ? 3.0 : 3.2;
+    const rd = D < 6 ? 2.0 : type === 'dj' ? 2.0 : 2.4;
+    const rh = 0.4;
+    const unit = new THREE.Group();
+    if (riserOn) unit.add(riser(rw, rd, rh));
+    const top = riserOn ? rh : 0;
+    if (type === 'band') {
+      const kit = buildDrumKit();
+      kit.position.set(0, top, 0.1);
+      unit.add(kit);
+    } else {
+      const booth = djBooth(accentMat);
+      booth.position.set(0, top, 0.25);
+      unit.add(booth);
+    }
+    const rz = b + clamp(D * 0.12, 0.6, 1.4) + rd / 2;
+    add(type === 'band' ? 'drums' : 'dj', type === 'band' ? 'Барабаны' : 'DJ-стол', unit, 0, rz, 0, riserOn ? { riser: { w: rw, d: rd, h: rh } } : {});
+  }
+
+  if (type === 'band') {
+    const ax = clamp(hw * 0.52, 1.6, 4.5);
+    const az = b + clamp(D * 0.16, 0.7, 1.9);
+    add('amp-l', 'Гитарный стек левый', guitarStack(2), -ax, az, 8);
+    add('amp-r', 'Гитарный стек правый', guitarStack(2), ax, az, -8);
+    add('bass', 'Басовый кабинет', bassRig(), clamp(hw * 0.78, 2.2, 6.5), b + clamp(D * 0.175, 0.8, 2.1), -14);
+    const kx = -clamp(hw * 0.72, 2.0, 6.5);
+    const kz = clamp(b + D * 0.45, b + 1.5, f - 1.6);
+    add('keys', 'Клавиши', keyboardRig(), kx, kz, 28);
+    const gx = clamp(hw * 0.38, 1.2, 3.5);
+    const gz = b + clamp(D * 0.225, 0.9, 2.7);
+    add('gtr-l', 'Гитара на стойке', guitarOnStand(0xb3261e), -gx, gz, 12);
+    add('gtr-r', 'Гитара на стойке', guitarOnStand(0xe8dfc8), gx, gz, -12);
+    const mz = f - clamp(D * 0.19, 0.9, 2.25);
+    const bx = clamp(hw * 0.52, 1.4, 4);
+    const bz = f - clamp(D * 0.26, 1.2, 3.1);
+    add('mic-1', 'Микрофон солиста', micStand(), 0, mz, 180);
+    add('mic-2', 'Микрофон левый', micStand(), -bx, bz, 190);
+    add('mic-3', 'Микрофон правый', micStand(), bx, bz, 170);
+    add('mic-4', 'Микрофон клавишника', micStand(), kx + 0.5, kz + 0.75, 208);
+    const wz = f - clamp(D * 0.1, 0.6, 1.15);
+    const wz2 = f - clamp(D * 0.15, 0.8, 1.8);
+    add('wedge-1', 'Монитор', wedge(), -0.45, wz, 6);
+    add('wedge-2', 'Монитор', wedge(), 0.45, wz, -6);
+    add('wedge-3', 'Монитор', wedge(), -bx, wz2, 12);
+    add('wedge-4', 'Монитор', wedge(), bx, wz2, -12);
+    add('wedge-5', 'Монитор', wedge(), kx + 0.3, Math.min(kz + 1.9, f - 0.5), 30);
+  } else if (type === 'dj') {
+    add('mic-1', 'Микрофон MC', micStand(), clamp(hw * 0.45, 1.6, 4), f - clamp(D * 0.2, 0.9, 2), 175);
+  } else if (type === 'acoustic') {
+    const kx = -clamp(hw * 0.45, 1.6, 3.6);
+    add('keys', 'Клавиши', keyboardRig(), kx, b + D * 0.42, 20);
+    const pz = f - clamp(D * 0.32, 1.4, 3.2);
+    const sp = clamp(hw * 0.28, 1.1, 1.8);
+    [-sp, 0, sp].forEach((x, i) => {
+      const unit = new THREE.Group();
+      unit.add(stool());
+      const m = micStand(1.2, 0.35);
+      m.position.z = 0.55;
+      m.rotation.y = Math.PI;
+      unit.add(m);
+      add(`seat-${i + 1}`, 'Стул и микрофон', unit, x, pz, 0);
+    });
+    add('gtr-l', 'Гитара на стойке', guitarOnStand(0x8a5a2b), -sp - 0.9, pz - 0.6, 15);
+    add('gtr-r', 'Гитара на стойке', guitarOnStand(0x5a3418), sp + 0.9, pz - 0.6, -15);
+    const wz = Math.min(pz + 1.4, f - 0.5);
+    [-sp, 0, sp].forEach((x, i) => add(`wedge-${i + 1}`, 'Монитор', wedge(), x, wz, 0));
+  } else if (type === 'talk') {
+    add('lectern', 'Трибуна', lectern(accentMat), clamp(hw * 0.45, 1.4, 4), f - clamp(D * 0.28, 1.2, 2.6), -12);
+    add('lounge', 'Кресла', lounge(), -clamp(hw * 0.35, 1.4, 3.5), b + D * 0.5, 8);
+  }
+
+  return { items, accents };
 }

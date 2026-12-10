@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 // ---------- Процедурные текстуры (canvas) ----------
 
-function canvasTexture(w, h, draw, { repeat = [1, 1], srgb = true } = {}) {
+export function canvasTexture(w, h, draw, { repeat = [1, 1], srgb = true } = {}) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -190,4 +190,7 @@ export function initTextures() {
   M.weave = new THREE.MeshStandardMaterial({ color: 0xffffff, map: TEX.weave, roughness: 0.9 });
   M.keys = new THREE.MeshStandardMaterial({ color: 0xffffff, map: TEX.keys, roughness: 0.35 });
   M.kickFront = new THREE.MeshStandardMaterial({ color: 0xffffff, map: TEX.kick, roughness: 0.5 });
+
+  // Общие материалы живут всё время работы: при пересборке сцены их не освобождаем
+  for (const m of Object.values(M)) m.userData.shared = true;
 }

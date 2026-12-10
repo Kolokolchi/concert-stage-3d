@@ -3,6 +3,9 @@ import { M, TEX } from './materials.js';
 
 const DEG = Math.PI / 180;
 const _q = new THREE.Quaternion();
+
+/** Глобальные флаги отрисовки приборов (план выключает лучи). */
+export const FX = { beams: true };
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 
@@ -98,6 +101,8 @@ const G = {
   beamLens: new THREE.CircleGeometry(0.075, 24),
   clamp: new THREE.BoxGeometry(0.06, 0.14, 0.08),
 };
+for (const g of Object.values(G)) g.userData.shared = true;
+beamGeo.userData.shared = true;
 
 /**
  * Моторизованная голова (moving head).
@@ -198,6 +203,8 @@ export class MovingHead {
     this.beam.position.y = lensY + 0.002;
     this.beam.frustumCulled = false;
     this.beam.renderOrder = 10;
+    this.beam.raycast = () => {};
+    this.beam.userData.noBounds = true;
     this.head.add(this.beam);
 
     // Блик линзы (виден, когда прибор смотрит в камеру)
@@ -214,13 +221,13 @@ export class MovingHead {
     const fs = this.isBeam ? 1.1 : 1.6;
     this.flare.scale.set(fs, fs, 1);
     this.flare.renderOrder = 11;
+    this.flare.raycast = () => {};
+    this.flare.userData.noBounds = true;
     this.head.add(this.flare);
 
-    // Настоящий источник света — освещает сцену и бэклайн
-    this.light = new THREE.SpotLight(0xffffff, 0, 0, 20 * DEG, this.isBeam ? 0.25 : 0.55, 2);
-    this.light.position.y = lensY;
-    this.light.target.position.y = lensY + 10;
-    this.head.add(this.light, this.light.target);
+    // Настоящий источник света выдаёт пул (LightPool): число SpotLight в сцене постоянно
+    this.light = null;
+    this.lightGain = 1;
 
     if (hanging) this.root.rotation.x = Math.PI;
 
@@ -305,17 +312,24 @@ export class MovingHead {
     u.uIntensity.value = dim * (this.isBeam ? 0.55 : 0.32) * focus;
     u.uHaze.value = haze;
     u.uTime.value = time;
-    this.beam.visible = dim > 0.002 && haze > 0.001;
+    this.beam.visible = FX.beams && dim > 0.002 && haze > 0.001;
 
     this.lensMat.color.copy(this.color).multiplyScalar(dim * (this.isBeam ? 6 : 3.5));
 
-    this.light.color.copy(this.color);
-    this.light.intensity = dim * this.maxCandela * focus * 0.6;
-    this.light.angle = Math.min(half * 1.05, 1.2);
+    if (camera || this.light) this._dir.set(0, 1, 0).applyQuaternion(this.head.getWorldQuaternion(_q));
+
+    if (this.light) {
+      const L = this.light;
+      this.head.localToWorld(L.position.set(0, this.lensY, 0));
+      L.target.position.copy(L.position).addScaledVector(this._dir, 10);
+      L.target.updateMatrixWorld();
+      L.color.copy(this.color);
+      L.intensity = dim * this.maxCandela * focus * 0.6 * this.lightGain;
+      L.angle = Math.min(half * 1.05, 1.2);
+    }
 
     // Блик: насколько луч направлен в камеру
     if (camera) {
-      this._dir.set(0, 1, 0).applyQuaternion(this.head.getWorldQuaternion(_q));
       this.flare.getWorldPosition(_v);
       const toCam = _v2.subVectors(camera.position, _v).normalize();
       const facing = Math.max(0, this._dir.dot(toCam));
@@ -378,3 +392,91 @@ export class Strobe {
     this.panelMat.color.setScalar(on ? 14 : 0.03);
   }
 }
+
+// ---------- Пул источников света ----------
+
+/**
+ * Постоянный набор SpotLight. Приборы получают источник из пула; если приборов больше,
+ * свет достаётся равномерно выбранным приборам с увеличенной яркостью (gain).
+ */
+export class LightPool {
+  constructor(scene, size = 20) {
+    this.lights = [];
+    for (let i = 0; i < size; i++) {
+      const l = new THREE.SpotLight(0xffffff, 0, 0, 20 * DEG, 0.4, 2);
+      l.position.set(0, -100, 0);
+      scene.add(l, l.target);
+      this.lights.push(l);
+    }
+  }
+
+  /** groups — массивы приборов в порядке приоритета. */
+  assign(groups) {
+    for (const l of this.lights) l.intensity = 0;
+    const all = groups.flat();
+    for (const fx of all) fx.light = null;
+    const P = this.lights.length;
+    const F = all.length;
+    if (!F) return;
+    const bind = (fx, l, gain) => {
+      fx.light = l;
+      fx.lightGain = gain;
+      l.penumbra = fx.isBeam ? 0.25 : 0.55;
+    };
+    if (F <= P) {
+      all.forEach((fx, i) => bind(fx, this.lights[i], 1));
+      return;
+    }
+    const counts = groups.map((g) => g.length);
+    const alloc = counts.map((n) => (n ? Math.max(1, Math.floor((P * n) / F)) : 0));
+    let sum = alloc.reduce((a, b) => a + b, 0);
+    while (sum < P) {
+      let best = -1;
+      let ratio = 0;
+      counts.forEach((n, i) => {
+        if (alloc[i] < n && n / alloc[i] > ratio) {
+          ratio = n / alloc[i];
+          best = i;
+        }
+      });
+      if (best < 0) break;
+      alloc[best]++;
+      sum++;
+    }
+    while (sum > P) {
+      const i = alloc.indexOf(Math.max(...alloc));
+      alloc[i]--;
+      sum--;
+    }
+    let li = 0;
+    groups.forEach((g, gi) => {
+      const a = alloc[gi];
+      for (let k = 0; k < a; k++) {
+        const idx = Math.min(g.length - 1, Math.round(((k + 0.5) * g.length) / a - 0.5));
+        bind(g[idx], this.lights[li++], g.length / a);
+      }
+    });
+  }
+}
+
+// ---------- Т-стойка для приборов без фермы ----------
+
+export function buildTBar(height = 3, bar = 1.6) {
+  const g = new THREE.Group();
+  const up = new THREE.Vector3(0, 1, 0);
+  const rod = (a, b, r, mat = M.darkSteel) => {
+    const d = new THREE.Vector3().subVectors(b, a);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, d.length(), 8), mat);
+    m.position.addVectors(a, b).multiplyScalar(0.5);
+    m.quaternion.setFromUnitVectors(up, d.normalize());
+    g.add(m);
+  };
+  rod(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, height, 0), 0.03);
+  rod(new THREE.Vector3(-bar / 2, height, 0), new THREE.Vector3(bar / 2, height, 0), 0.03, M.steel);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.5;
+    rod(new THREE.Vector3(0, 0.9, 0), new THREE.Vector3(Math.cos(a) * 0.85, 0.02, Math.sin(a) * 0.85), 0.018);
+  }
+  return g;
+}
+

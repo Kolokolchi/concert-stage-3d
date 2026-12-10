@@ -1,41 +1,33 @@
 import { GROUPS, GROUP_NAMES, COLOR_MODES, DIM_MODES, MOVE_MODES, FOCUS_POINTS, PALETTE, PRESETS } from './show.js';
 import { LED_MODES } from './led.js';
-
-// ---------- DOM-помощники ----------
-
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'class') node.className = v;
-    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
-    else if (v !== undefined && v !== null) node.setAttribute(k, v);
-  }
-  for (const c of children.flat()) if (c != null) node.append(c);
-  return node;
-}
+import { el } from './util.js';
 
 function section(title, ...children) {
   return el('div', { class: 'sec' }, el('div', { class: 'sec-title' }, title), ...children);
 }
 
+/** Всплывающее сообщение внизу экрана. */
+export function createToast() {
+  const toastEl = el('div', { id: 'toast', role: 'status' });
+  document.body.append(toastEl);
+  let timer;
+  return function toast(msg, ms = 1800) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(timer);
+    timer = setTimeout(() => toastEl.classList.remove('show'), ms);
+  };
+}
+
 /**
- * Пульт управления. Всё состояние — в show.state; UI только читает и пишет его.
+ * Ручной пульт света. Всё состояние — в show.state; пульт только читает и пишет его.
+ * container — куда встроить; groupsInfo() — строка о составе групп текущей сцены.
  */
-export function buildUI({ show, led, camera, env }) {
-  const panel = document.getElementById('panel');
+export function buildConsole(container, { show, led, camera, env, toast, groupsInfo }) {
+  const panel = container;
   const updaters = [];
   let tab = 'all';
   const G = () => show.state.groups[tab === 'all' ? 'front' : tab];
-
-  const toastEl = el('div', { id: 'toast' });
-  document.body.append(toastEl);
-  let toastTimer;
-  function toast(msg) {
-    toastEl.textContent = msg;
-    toastEl.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1600);
-  }
 
   // Ручное вмешательство забирает управление у авто-шоу
   function takeControl() {
@@ -106,11 +98,6 @@ export function buildUI({ show, led, camera, env }) {
     b.addEventListener('pointercancel', up);
     return b;
   }
-
-  // ---- Шапка ----
-  panel.append(
-    el('div', { class: 'brand' }, el('h1', {}, 'Пульт'), el('span', {}, 'three.js · r187')),
-  );
 
   // ---- Шоу ----
   const bpmInput = el('input', { type: 'number', min: 40, max: 220, step: 1 });
@@ -196,11 +183,15 @@ export function buildUI({ show, led, camera, env }) {
     focusSelect.disabled = G().move !== 'focus';
   });
 
+  const groupNote = el('div', { class: 'note' });
+  updaters.push(() => {
+    groupNote.textContent = groupsInfo();
+  });
   panel.append(
     section(
       'Приборы',
       el('div', { class: 'tabs' }, tabButtons),
-      el('div', { class: 'note' }, 'Фронт — 6 wash на передней ферме · Середина — 6 beam на средней ферме · Пол — 6 beam перед LED'),
+      groupNote,
 
       el('div', { class: 'sub' }, 'Цвет'),
       seg(COLOR_MODES, () => G().colorMode, (v) => setGroup('colorMode', v), 3),
@@ -227,8 +218,11 @@ export function buildUI({ show, led, camera, env }) {
   );
 
   // ---- LED ----
-  const ledText = el('input', { type: 'text', value: 'LIVE', maxlength: 40, placeholder: 'Текст (| — новая строка)' });
+  const ledText = el('input', { type: 'text', value: led.text, maxlength: 40, placeholder: 'Текст (| — новая строка)' });
   ledText.addEventListener('input', () => led.setText(ledText.value));
+  updaters.push(() => {
+    if (document.activeElement !== ledText) ledText.value = led.text;
+  });
   panel.append(
     section(
       'LED-экран',
@@ -283,40 +277,38 @@ export function buildUI({ show, led, camera, env }) {
 
   show.onChange(() => refresh());
 
-  // ---- Клавиатура ----
-  const isTyping = () => {
-    const a = document.activeElement;
-    return a && (a.tagName === 'INPUT' && a.type !== 'range' && a.type !== 'color' || a.tagName === 'SELECT' || a.tagName === 'TEXTAREA');
-  };
-  window.addEventListener('keydown', (e) => {
-    if (isTyping() || e.repeat) return;
+  // ---- Клавиатура (вызывает main.js, когда пульт активен) ----
+  function onKey(e) {
     const k = e.key.toLowerCase();
     if (k === ' ') {
-      e.preventDefault();
       show.state.auto = !show.state.auto;
       if (show.state.auto && show.presetIndex < 0) show.applyPreset(0);
       toast(show.state.auto ? 'Авто-шоу включено' : 'Авто-шоу выключено');
-      refresh();
     } else if (k === 'b' || k === 'и') show.blinderHold = true;
     else if (k === 's' || k === 'ы') show.strobeHold = true;
-    else if (k === 'h' || k === 'р') document.body.classList.toggle('panel-hidden');
-    else if (k === 'c' || k === 'с') { camera.next(); refresh(); }
-    else if (k === 'x' || k === 'ч') { show.state.blackout = !show.state.blackout; refresh(); }
-    else if (k === 't' || k === 'е') { show.tap(); refresh(); }
-    else if (/^[1-8]$/.test(k)) { show.state.auto = false; show.applyPreset(Number(k) - 1); refresh(); }
-  });
-  window.addEventListener('keyup', (e) => {
+    else if (k === 'c' || k === 'с') camera.next();
+    else if (k === 'x' || k === 'ч') show.state.blackout = !show.state.blackout;
+    else if (k === 't' || k === 'е') show.tap();
+    else if (/^[1-8]$/.test(k)) {
+      show.state.auto = false;
+      show.applyPreset(Number(k) - 1);
+    } else return false;
+    e.preventDefault();
+    refresh();
+    return true;
+  }
+
+  function onKeyUp(e) {
     const k = e.key.toLowerCase();
     if (k === 'b' || k === 'и') show.blinderHold = false;
     if (k === 's' || k === 'ы') show.strobeHold = false;
-  });
+  }
+
   window.addEventListener('blur', () => {
     show.blinderHold = false;
     show.strobeHold = false;
   });
 
-  document.getElementById('panel-toggle').addEventListener('click', () => document.body.classList.toggle('panel-hidden'));
-
   refresh();
-  return { refresh, toast };
+  return { refresh, onKey, onKeyUp };
 }

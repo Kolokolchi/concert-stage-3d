@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { M } from './materials.js';
+import { buildGate } from './truss.js';
 
 export const LED_MODES = [
   { id: 0, name: 'Выкл' },
@@ -29,6 +30,9 @@ const fragment = /* glsl */ `
   uniform sampler2D uText;
   uniform vec2 uPix;
   uniform vec2 uCab;
+  uniform float uBands[16];
+  uniform float uAudio;
+  uniform float uLevel;
   varying vec2 vUv;
 
   float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -62,11 +66,20 @@ const fragment = /* glsl */ `
       float bars = 28.0;
       float bx = floor(uv.x * bars);
       float lx = fract(uv.x * bars);
-      float st = floor(uBeat * 2.0);
-      float f = fract(uBeat * 2.0);
-      float h = mix(hash(vec2(bx, st)), hash(vec2(bx, st + 1.0)), smoothstep(0.0, 1.0, f));
       float sym = abs(bx - bars * 0.5 + 0.5) / (bars * 0.5);
-      h = h * (0.35 + 0.65 * (1.0 - sym)) * (0.55 + 0.5 * kick) + 0.04;
+      float h;
+      if (uAudio > 0.5) {
+        // реальный спектр: в центре — низкие частоты, к краям — высокие
+        float fi = sym * 15.0;
+        int i0 = int(floor(fi));
+        int i1 = min(i0 + 1, 15);
+        h = mix(uBands[i0], uBands[i1], fract(fi)) * 0.96 + 0.03;
+      } else {
+        float st = floor(uBeat * 2.0);
+        float f = fract(uBeat * 2.0);
+        h = mix(hash(vec2(bx, st)), hash(vec2(bx, st + 1.0)), smoothstep(0.0, 1.0, f));
+        h = h * (0.35 + 0.65 * (1.0 - sym)) * (0.55 + 0.5 * kick) + 0.04;
+      }
       float on = step(uv.y, h) * step(0.12, lx) * step(lx, 0.88);
       float seg = step(0.28, fract(uv.y * 26.0));
       vec3 c = mix(uColA, uColB, smoothstep(0.1, 0.9, uv.y));
@@ -96,7 +109,7 @@ const fragment = /* glsl */ `
     vec2 g = vUv * uPix;
     vec2 cell = floor(g);
     vec2 uvq = (cell + 0.5) / uPix;
-    vec3 col = content(uvq) * uBright;
+    vec3 col = content(uvq) * uBright * (1.0 + 0.35 * uAudio * (uLevel - 0.5));
 
     // Точечная структура пикселей — видна только вблизи, чтобы не было муара
     vec2 f = fract(g) - 0.5;
@@ -117,11 +130,11 @@ const fragment = /* glsl */ `
   }
 `;
 
-/** Канвас с текстом для режима «Текст». */
-function makeTextCanvas() {
+/** Канвас с текстом для режима «Текст» — с пропорциями экрана, чтобы буквы не растягивались. */
+function makeTextCanvas(aspect) {
   const c = document.createElement('canvas');
   c.width = 1024;
-  c.height = 512;
+  c.height = Math.max(128, Math.min(1024, Math.round(1024 / aspect)));
   return c;
 }
 
@@ -134,7 +147,7 @@ function drawText(canvas, text) {
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const lines = String(text || ' ').toUpperCase().split(/\s*\|\s*|\n/).slice(0, 3);
-  let size = 300 / Math.max(1, lines.length * 0.8);
+  let size = (h * 0.6) / Math.max(1, lines.length * 0.8);
   const family = '"Arial Black", Impact, "Segoe UI", sans-serif';
   g.font = `900 ${size}px ${family}`;
   const widest = Math.max(...lines.map((l) => g.measureText(l).width));
@@ -147,18 +160,20 @@ function drawText(canvas, text) {
 }
 
 /**
- * LED-экран 11 × 6 м из кабинетов 0.5 × 0.5 м, подвешен к задней ферме.
- * Подсвечивает сцену через RectAreaLight.
+ * LED-экран из кабинетов 0.5 × 0.5 м. mount: 'hung' — на цепях к задней ферме (hangY — её нижний пояс),
+ * 'ground' — на собственной наземной раме. Заливающий свет — общий RectAreaLight сцены.
  */
 export class LedScreen {
-  constructor({ width = 11, height = 6, bottom = 2.6, z = -6.35 } = {}) {
+  constructor({ width = 11, height = 6, bottom = 2.6, z = -6.35, areaLight = null, mount = 'hung', hangY = 9 } = {}) {
     this.width = width;
     this.height = height;
     this.root = new THREE.Group();
     this.root.name = 'led';
+    this.overhead = [];
 
-    this.textCanvas = makeTextCanvas();
-    drawText(this.textCanvas, 'LIVE');
+    this.textCanvas = makeTextCanvas(width / height);
+    this.text = 'LIVE';
+    drawText(this.textCanvas, this.text);
     this.textTex = new THREE.CanvasTexture(this.textCanvas);
 
     this.uniforms = {
@@ -171,8 +186,12 @@ export class LedScreen {
       uText: { value: this.textTex },
       uPix: { value: new THREE.Vector2(width * 32, height * 32) },
       uCab: { value: new THREE.Vector2(width * 2, height * 2) },
+      uBands: { value: new Float32Array(16) },
+      uAudio: { value: 0 },
+      uLevel: { value: 0.5 },
     };
     this.material = new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: vertex, fragmentShader: fragment });
+    this.material.userData.ownMaps = [this.textTex];
 
     const cy = bottom + height / 2;
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(width, height), this.material);
@@ -183,15 +202,47 @@ export class LedScreen {
     const back = new THREE.Mesh(new THREE.BoxGeometry(width + 0.1, height + 0.1, 0.12), M.black);
     back.position.set(0, cy, z - 0.07);
     this.root.add(back);
+    const top = bottom + height;
     const bumper = new THREE.Mesh(new THREE.BoxGeometry(width + 0.3, 0.12, 0.2), M.darkSteel);
-    bumper.position.set(0, bottom + height + 0.11, z - 0.05);
+    bumper.position.set(0, top + 0.11, z - 0.05);
     this.root.add(bumper);
 
-    // Свет от экрана на сцену
-    this.areaLight = new THREE.RectAreaLight(0xffffff, 0, width, height);
-    this.areaLight.position.set(0, cy, z + 0.05);
-    this.areaLight.lookAt(0, cy, z + 10);
-    this.root.add(this.areaLight);
+    const chainXs = [];
+    const nChains = Math.max(2, Math.round(width / 3));
+    for (let i = 0; i < nChains; i++) chainXs.push(-width / 2 + 0.5 + ((width - 1) * i) / (nChains - 1));
+
+    if (mount === 'hung') {
+      const len = Math.max(0.05, hangY - top - 0.17);
+      const chainGeo = new THREE.CylinderGeometry(0.012, 0.012, len, 6);
+      const chains = new THREE.Group();
+      for (const x of chainXs) {
+        const chain = new THREE.Mesh(chainGeo, M.steel);
+        chain.position.set(x, top + 0.17 + len / 2, z - 0.05);
+        chains.add(chain);
+      }
+      this.root.add(chains);
+      this.overhead.push(chains);
+    } else {
+      const gateH = top + 0.75;
+      const gate = buildGate(width / 2 + 0.35, gateH, { z: z - 0.15 });
+      this.root.add(gate.group);
+      this.gateMeters = gate.meters;
+      const chainGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.45, 6);
+      for (const x of chainXs) {
+        const chain = new THREE.Mesh(chainGeo, M.steel);
+        chain.position.set(x, top + 0.4, z - 0.1);
+        this.root.add(chain);
+      }
+    }
+
+    // Свет от экрана на сцену — общий RectAreaLight (их число в сцене не меняется → без перекомпиляции шейдеров)
+    this.areaLight = areaLight;
+    if (areaLight) {
+      areaLight.width = width;
+      areaLight.height = height;
+      areaLight.position.set(0, cy, z + 0.05);
+      areaLight.lookAt(0, cy, z + 10);
+    }
 
     this.mode = 1;
     this.brightness = 1;
@@ -199,8 +250,21 @@ export class LedScreen {
   }
 
   setText(text) {
+    this.text = text;
     drawText(this.textCanvas, text);
     this.textTex.needsUpdate = true;
+  }
+
+  /** Спектр 16 полос (0…1) для эквалайзера; null — без звука. */
+  setAudio(bands, level) {
+    const u = this.uniforms;
+    if (!bands) {
+      u.uAudio.value = 0;
+      return;
+    }
+    u.uAudio.value = 1;
+    u.uBands.value.set(bands);
+    u.uLevel.value = level;
   }
 
   update(time, beat, colA, colB, master) {
@@ -213,9 +277,11 @@ export class LedScreen {
     u.uColB.value.copy(colB);
 
     // Средний цвет экрана → интенсивность заливающего света
-    const coverage = [0, 0.45, 0.4, 0.22, 0.12, 0.75, 0.3][this.mode] ?? 0;
-    this._avg.copy(colA).lerp(colB, 0.5);
-    this.areaLight.color.copy(this._avg);
-    this.areaLight.intensity = coverage * this.brightness * master * 6;
+    if (this.areaLight) {
+      const coverage = [0, 0.45, 0.4, 0.22, 0.12, 0.75, 0.3][this.mode] ?? 0;
+      this._avg.copy(colA).lerp(colB, 0.5);
+      this.areaLight.color.copy(this._avg);
+      this.areaLight.intensity = coverage * this.brightness * master * 6 * Math.min(1.6, (this.width * this.height) / 60);
+    }
   }
 }

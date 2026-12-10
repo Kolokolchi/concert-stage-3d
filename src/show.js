@@ -33,6 +33,7 @@ export const MOVE_MODES = [
   ['chaos', 'Хаос'],
 ];
 
+// Точки фокуса пересчитываются из реальной сцены (Show.setFocus)
 export const FOCUS_POINTS = {
   stage: { name: 'Центр сцены', p: new THREE.Vector3(0, 1.4, 0.8) },
   singer: { name: 'Солист', p: new THREE.Vector3(0, 2.9, 3.3) },
@@ -151,11 +152,12 @@ const _tmpV = new THREE.Vector3();
  * Световая программа: из состояния пульта считает цвет, яркость и направление каждого прибора.
  */
 export class Show {
-  constructor({ groups, blinders = [], strobes = [], led, strobeLight, blinderLight }) {
+  constructor({ groups = { front: [], mid: [], floor: [] }, blinders = [], strobes = [], led, strobeLight, blinderLight }) {
     this.groups = groups; // { front: MovingHead[], mid: [...], floor: [...] }
     this.blinders = blinders;
     this.strobes = strobes;
     this.led = led;
+    this.clock = null; // внешний источник долей (музыка): () => beat
     this.strobeLight = strobeLight;
     this.blinderLight = blinderLight;
 
@@ -184,6 +186,36 @@ export class Show {
 
   onChange(fn) {
     this.listeners.add(fn);
+  }
+
+  /** Новый набор приборов после пересборки сцены. */
+  setRig({ groups, blinders, strobes }) {
+    this.groups = groups;
+    this.blinders = blinders;
+    this.strobes = strobes;
+    this._chaos.clear();
+  }
+
+  setFocus(points) {
+    for (const [k, v] of Object.entries(points)) if (FOCUS_POINTS[k]?.p) FOCUS_POINTS[k].p.copy(v);
+  }
+
+  /** Снимок состояния (для восстановления после презентации). */
+  snapshot() {
+    return {
+      state: JSON.parse(JSON.stringify(this.state)),
+      presetIndex: this.presetIndex,
+      led: this.led ? { mode: this.led.mode, brightness: this.led.brightness } : null,
+    };
+  }
+
+  restore(snap) {
+    this.state = snap.state;
+    this.presetIndex = snap.presetIndex;
+    if (snap.led && this.led) Object.assign(this.led, snap.led);
+    this.blinderHold = false;
+    this.strobeHold = false;
+    this.emit('restore');
   }
 
   emit(reason) {
@@ -344,7 +376,8 @@ export class Show {
     const s = this.state;
     this.time += dt;
     const prevBeat = this.beat;
-    this.beat += (dt * s.bpm) / 60;
+    if (this.clock) this.beat = this.clock();
+    else this.beat += (dt * s.bpm) / 60;
 
     // Авто-шоу: смена пресета каждые 8 тактов
     if (s.auto && Math.floor(this.beat / 32) !== Math.floor(prevBeat / 32)) {
@@ -374,25 +407,20 @@ export class Show {
     for (const b of this.blinders) b.update(dt, this.blinderHold && !s.blackout);
     const strobeOn = this.strobeHold && !s.blackout && (this.time * 13) % 1 < 0.35;
     for (const st of this.strobes) st.update(strobeOn);
-    if (this.strobeLight) this.strobeLight.intensity = strobeOn ? 2500 : 0;
+    if (this.strobeLight) this.strobeLight.intensity = strobeOn && this.strobes.length ? 2500 : 0;
     if (this.blinderLight) {
       const lvl = this.blinders.length ? this.blinders[0].level : 0;
-      this.blinderLight.intensity = lvl * 9000;
+      this.blinderLight.intensity = lvl * 3600 * Math.min(2, this.blinders.length / 2 + 0.5);
     }
 
-    // LED: цвета берём из средней группы — экран живёт в одной гамме со светом
-    const mid = this.groups.mid;
+    // LED: цвета — по состоянию средней группы (даже если самих приборов нет), экран в одной гамме со светом
     const ms = s.groups.mid;
     if (ms.colorMode === 'static') {
       this.ledColA.set(ms.colorA);
       this.ledColB.copy(this.ledColA).offsetHSL(0.08, 0, -0.18);
-    } else if (ms.colorMode === 'rainbow' || ms.colorMode === 'random' || ms.colorMode === 'chase') {
-      this.ledColA.copy(mid[0].color);
-      this.ledColB.copy(mid[Math.floor(mid.length / 2)].color);
-      if (ms.colorMode === 'chase') {
-        this.ledColA.set(ms.colorA);
-        this.ledColB.set(ms.colorB);
-      }
+    } else if (ms.colorMode === 'rainbow' || ms.colorMode === 'random') {
+      this.colorFor(ms, 0, 8, this.beat, this.ledColA);
+      this.colorFor(ms, 4, 8, this.beat, this.ledColB);
     } else {
       this.ledColA.set(ms.colorA);
       this.ledColB.set(ms.colorB);
@@ -400,11 +428,13 @@ export class Show {
     if (this.led) this.led.update(this.time, this.beat, this.ledColA, this.ledColB, master);
   }
 
-  /** Средний цвет фронтальной группы — для LED-полосы на фасаде. */
+  /** Средний цвет света — для LED-полосы на фасаде и подсветки площадки. */
   frontColor(out) {
-    const f = this.groups.front;
+    const g = this.groups;
+    const f = g.front.length ? g.front : g.floor.length ? g.floor : g.mid;
     out.setRGB(0, 0, 0);
+    if (!f.length) return out.copy(this.ledColA).multiplyScalar(this.state.blackout ? 0 : this.state.master * 0.6);
     for (const fx of f) out.add(_tmpC.copy(fx.color).multiplyScalar(fx.dimmer));
-    return out.multiplyScalar(1 / Math.max(1, f.length));
+    return out.multiplyScalar(1 / f.length);
   }
 }
