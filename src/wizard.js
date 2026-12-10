@@ -1,4 +1,4 @@
-import { VENUES, AUDIENCE, TRUSS_TYPES, BACKLINES, PA_SYSTEMS, FIXTURE_TYPES } from './config.js';
+import { VENUES, AUDIENCE, TRUSS_TYPES, BACKLINES, PA_SYSTEMS, FIXTURE_TYPES, MOUNTS, ARRAY_SYSTEMS, MAX_EXTRA } from './config.js';
 import { SECTION_NAMES } from './audio.js';
 import { el } from './util.js';
 
@@ -23,6 +23,9 @@ const ICONS = {
   none: svg('<rect x="6" y="12" width="36" height="14" rx="1"/><path d="M6 12l6-6h36l-6 6M42 26l6-6V6"/>'),
   'pa-none': svg('<rect x="17" y="7" width="14" height="20" rx="1"/><circle cx="24" cy="20" r="4"/><circle cx="24" cy="11" r="1.5"/><path d="M8 6l32 22"/>'),
   'pa-stack': svg('<rect x="6" y="18" width="14" height="10"/><rect x="28" y="18" width="14" height="10"/><rect x="8" y="8" width="10" height="10"/><rect x="30" y="8" width="10" height="10"/><circle cx="13" cy="23" r="3"/><circle cx="35" cy="23" r="3"/>'),
+  'pa-ground': svg('<rect x="13" y="20" width="22" height="9"/><circle cx="24" cy="24.5" r="2.6"/><path d="M15 20h18l-1-3H16zM16 16.5h16l-1.4-3H17.4zM17.4 13h13.2l-1.8-3H19.2z"/>'),
+  'pa-column': svg('<rect x="12" y="21" width="24" height="8"/><circle cx="24" cy="25" r="2.4"/><path d="M24 21v-3"/><rect x="21.5" y="3" width="5" height="15" rx="1"/><path d="M24 6v.1M24 9v.1M24 12v.1M24 15v.1"/>'),
+  'pa-tripod': svg('<rect x="17" y="3" width="14" height="11" rx="1"/><circle cx="24" cy="9" r="3"/><path d="M24 14v8M24 22l-7 7M24 22l7 7M24 22v7"/><rect x="35" y="22" width="9" height="7"/>'),
   'pa-line': svg('<path d="M10 3h12"/><path d="M11 5h10l-.5 3h-9zM11.2 9h9.6l-.2 3h-9.2zM11.8 13h9.4l.6 3h-9.4zM12.6 17h9.6l1.2 3h-9.4zM14.2 21h9.4l1.8 3h-9.2z"/><path d="M30 28h12v-8H30z"/><circle cx="36" cy="24" r="2.4"/>'),
 };
 
@@ -43,8 +46,8 @@ const HINTS = {
   stage: 'Размеры сцены ограничены площадкой · ЛКМ — вращать · колесо — зум',
   truss: 'Высота фермы ограничена потолком площадки',
   lights: 'Приборы сразу работают в авто-шоу · <b>Пробел</b> — авто-шоу вкл/выкл',
-  sound: 'Line array висит на крыльях фермы или на PA-тауэрах',
-  plan: 'Тащите объекты мышью · <b>Q</b>/<b>E</b> — поворот · стрелки — сдвиг · <b>R</b> — на место · <b>F</b> — вписать · <b>Alt</b> — без сетки',
+  sound: 'Line array висит на крыльях фермы или на PA-тауэрах · сайдфилы стоят по краям сцены',
+  plan: 'Тащите объекты мышью · прибор на колонке встаёт сверху и ездит с ней · <b>Q</b>/<b>E</b> — поворот · <b>R</b> — на место · <b>F</b> — вписать · <b>Alt</b> — без сетки',
   show: '<b>Пробел</b> — авто-шоу · <b>B</b>/<b>S</b> — блайндер/строб · <b>1–8</b> — сцены · <b>X</b> — блэкаут · <b>C</b> — ракурс',
 };
 
@@ -315,7 +318,7 @@ export function createWizard(app) {
         set: (v) => upd((c) => { c.lights[key].n = v; }),
         disabled: dis,
       }),
-      seg(FIXTURE_TYPES, () => cfg().lights[key].type, (v) => upd((c) => { c.lights[key].type = v; }), { cols: 2, disabled: dis }),
+      seg(FIXTURE_TYPES, () => cfg().lights[key].type, (v) => upd((c) => { c.lights[key].type = v; }), { cols: 3, disabled: dis }),
     );
   };
 
@@ -337,28 +340,38 @@ export function createWizard(app) {
       const n = L.front.n + L.mid.n + L.floor.n;
       return n > 20 ? `Голов: ${n}. Тени и заливку в реальном времени дают 20 из них, лучи и линзы — все.` : '';
     }),
+    note(() => 'Отдельный прибор можно сменить, перевесить на ферму, поставить на колонку или добавить из каталога — на шаге «План».'),
     readout(() => {
       const s = app.world.parts.lights?.stats;
       if (!s) return [];
+      const types = FIXTURE_TYPES.filter(([k]) => s[k]).map(([k, n]) => `${s[k]} ${n}`).join(' · ');
+      const m = app.world.mountStats();
       return [
-        ['Wash / Beam', `${s.wash} / ${s.beam}`],
+        ['Приборов', types || 'нет'],
+        ['Ферма / пол / колонки', `${m.truss} / ${m.floor} / ${m.speaker}`],
         ['Блайндеры / стробы', `${s.blinders} / ${s.strobes}`],
       ];
     }),
   ];
 
+  const SYS_MAIN = { line: 'Элементов line array', ground: 'Элементов массива', column: 'Колонн' };
   body.sound = () => [
     cards(PA_SYSTEMS, () => cfg().sound.system, (v) => upd((c) => { c.sound.system = v; }), { icon: (k) => ICONS[`pa-${k}`], cls: 'three' }),
     counter({
       label: 'Элементов в массиве', min: 4,
-      max: () => Math.max(4, d().sound?.maxBoxes ?? 16),
-      sub: () => (d().sound?.hungOnWings ? 'подвес на крыльях фермы' : 'на PA-тауэрах') + ` · макс. ${d().sound?.maxBoxes ?? 16}`,
-      get: () => d().sound?.boxes ?? cfg().sound.boxes,
+      max: () => Math.max(4, d().sound?.maxBoxes || ARRAY_SYSTEMS.line),
+      sub: () => {
+        const so = d().sound;
+        if (so?.system === 'ground') return `компактный массив на сабах · макс. ${so.maxBoxes}`;
+        return (so?.hungOnWings ? 'подвес на крыльях фермы' : 'на PA-тауэрах') + ` · макс. ${so?.maxBoxes ?? 16}`;
+      },
+      get: () => d().sound?.boxes || cfg().sound.boxes,
       set: (v) => upd((c) => { c.sound.boxes = v; }),
-      disabled: () => (cfg().sound.system !== 'line' ? 'только для line array' : false),
+      disabled: () => (!ARRAY_SYSTEMS[cfg().sound.system] ? 'только для line array и граунд-стека' : false),
     }),
     counter({
-      label: 'Сабы в стеке', sub: 'с каждой стороны', min: 0, max: 6,
+      label: 'Сабы в стеке', min: 0, max: 6,
+      sub: () => (cfg().sound.system === 'tripod' ? 'рядом со стойкой, с каждой стороны' : 'с каждой стороны'),
       get: () => cfg().sound.subs, set: (v) => upd((c) => { c.sound.subs = v; }),
       disabled: () => (cfg().sound.system === 'none' ? 'нет звука' : false),
     }),
@@ -367,17 +380,20 @@ export function createWizard(app) {
       get: () => cfg().sound.frontSubs, set: (v) => upd((c) => { c.sound.frontSubs = v; }),
       disabled: () => (cfg().sound.system === 'none' ? 'нет звука' : false),
     }),
-    el('div', { class: 'grid g2' },
+    el('div', { class: 'grid g3' },
       toggle('Фронт-филы', () => cfg().sound.fills, (v) => upd((c) => { c.sound.fills = v; }), { disabled: () => cfg().sound.system === 'none' }),
+      toggle('Сайдфилы', () => cfg().sound.sidefills, (v) => upd((c) => { c.sound.sidefills = v; }), { disabled: () => cfg().sound.system === 'none' }),
       toggle('Пульт FOH', () => cfg().sound.foh, (v) => upd((c) => { c.sound.foh = v; }), { disabled: () => cfg().sound.system === 'none' }),
     ),
     readout(() => {
       const s = app.world.parts.pa?.stats;
-      if (!s || !d().sound) return [['Звук', 'нет']];
+      const so = d().sound;
+      if (!s || !so) return [['Звук', 'нет']];
+      const main = { line: s.elements, ground: s.compact, column: s.columns }[so.system] ?? s.tops - s.sidefills * 2;
       return [
-        [d().sound.system === 'line' ? 'Элементов line array' : 'Топов', `${d().sound.system === 'line' ? s.elements : s.tops}`],
+        [SYS_MAIN[so.system] || 'Топов', `${main}`],
         ['Сабвуферов', `${s.subs}`],
-        ['Фронт-филов', `${s.fills}`],
+        ['Фронт-филов / сайдфилов', `${s.fills} / ${s.sidefills}`],
         ['FOH до сцены', s.foh ? `${f1(app.world.items.get('foh')?.z - d().stage.front)} м` : '—'],
       ];
     }),
@@ -390,7 +406,7 @@ export function createWizard(app) {
 
   function renderItems() {
     const items = app.world.itemList();
-    const key = items.map((i) => i.id).join(',');
+    const key = items.map((i) => `${i.id}:${i.label}`).join(',');
     if (key !== listKey) {
       listKey = key;
       const cats = {};
@@ -412,28 +428,109 @@ export function createWizard(app) {
     }
     if (sel) {
       const f = (v) => f1(v).replace('-', '−');
+      const where = sel.light ? { truss: 'на ферме', speaker: `на колонке «${app.world.items.get(sel.hostId)?.label ?? ''}»`, floor: 'на полу' }[sel.mount] : '';
       selBox.replaceChildren(
         el('div', { class: 'selname' }, sel.label),
-        el('div', { class: 'selpos' }, `x ${f(sel.x)} м · z ${f(sel.z)} м · ${Math.round(sel.rot)}°`),
+        el('div', { class: 'selpos' }, `x ${f(sel.x)} м · z ${f(sel.z)} м · ${Math.round(sel.rot)}°${where ? ` · ${where}` : ''}`),
+        ...(sel.light ? lightControls(sel) : []),
         el('div', { class: 'grid g3' },
           el('button', { class: 'b', type: 'button', onclick: () => app.planner.rotateSelected(-15) }, '⟲ 15°'),
           el('button', { class: 'b', type: 'button', onclick: () => app.planner.rotateSelected(15) }, '⟳ 15°'),
           el('button', { class: 'b', type: 'button', onclick: () => app.planner.resetSelected() }, 'На место'),
         ),
+        sel.id.startsWith('x-')
+          ? el('button', { class: 'b wide danger', type: 'button', onclick: () => removeExtra(sel.id) }, 'Убрать прибор')
+          : null,
       );
     } else selBox.replaceChildren(el('div', { class: 'note' }, 'Выберите объект на плане или в списке.'));
   }
   reg(renderItems);
 
+  /** Тип и крепление выбранного прибора. */
+  function lightControls(it) {
+    const typeBtns = FIXTURE_TYPES.map(([k, name]) => el('button', {
+      class: `b${it.light.type === k ? ' active' : ''}`, type: 'button',
+      onclick: () => setFixtureType(it.id, k),
+    }, name));
+    const hasTruss = !!d().truss;
+    const hasSpeakers = app.world.itemList().some((r) => r.speaker && r.supports?.length);
+    const mountBtns = MOUNTS.map(([k, name]) => {
+      const off = k === 'truss' && !hasTruss ? 'нет фермы' : k === 'speaker' && !hasSpeakers ? 'нет колонок' : '';
+      const b = el('button', {
+        class: `b${it.mount === k ? ' active' : ''}`, type: 'button', title: off,
+        onclick: () => {
+          const err = app.planner.setMountSelected(k);
+          if (err) app.toast(err);
+        },
+      }, name);
+      b.disabled = !!off;
+      return b;
+    });
+    return [
+      el('div', { class: 'sub' }, 'Прибор'),
+      el('div', { class: 'seg grid g3' }, typeBtns),
+      el('div', { class: 'sub' }, 'Крепление'),
+      el('div', { class: 'seg grid g3' }, mountBtns),
+    ];
+  }
+
+  function setFixtureType(id, t) {
+    upd((c) => {
+      const ex = c.extra.find((e) => e.id === id);
+      if (ex) {
+        ex.t = t;
+        return;
+      }
+      const group = id.split('-')[0];
+      const def = c.lights[group]?.type;
+      const e = { ...(c.fx[id] || {}) };
+      if (t === def) delete e.t;
+      else e.t = t;
+      if (Object.keys(e).length) c.fx[id] = e;
+      else delete c.fx[id];
+    });
+  }
+
+  function addExtra(t) {
+    const c0 = cfg();
+    if (c0.extra.length >= MAX_EXTRA) {
+      app.toast(`Не больше ${MAX_EXTRA} добавленных приборов`);
+      return;
+    }
+    if (!c0.lights.on) {
+      app.toast('Свет выключен — включите его на шаге «Свет»');
+      return;
+    }
+    const n = c0.extra.reduce((m, e) => Math.max(m, Number(e.id.slice(2)) || 0), 0) + 1;
+    const id = `x-${n}`;
+    upd((c) => { c.extra.push({ id, t }); });
+    app.selectSoon(id);
+  }
+
+  function removeExtra(id) {
+    app.planner.select(null);
+    upd((c) => {
+      c.extra = c.extra.filter((e) => e.id !== id);
+      delete c.layout[id];
+      delete c.fx[id];
+    });
+  }
+
+  const addBox = el('div', { class: 'addfx' },
+    el('div', { class: 'sub' }, 'Добавить прибор'),
+    el('div', { class: 'seg grid g3' }, FIXTURE_TYPES.map(([k, name, sub]) => el('button', { class: 'b', type: 'button', title: sub, onclick: () => addExtra(k) }, `+ ${name}`))),
+  );
+
   body.plan = () => [
     seg([['2d', 'План сверху'], ['3d', '3D']], () => app.planner.view, (v) => app.setPlanView(v), { cols: 2 }),
     selBox,
+    addBox,
     itemList,
     el('button', {
       class: 'b wide', type: 'button',
       onclick: () => app.planner.resetAll(),
     }, 'Вернуть всё на места по умолчанию'),
-    note(() => 'Сетка — 1 м, жёлтый пунктир — границы площадки. Объекты на сцене поднимаются на её высоту, на подиуме — на подиум.'),
+    note(() => 'Сетка — 1 м, жёлтый пунктир — границы площадки, оранжевый — пояса фермы. Прибор встаёт на то, что под ним: сцену, подиум или верх колонки; на ферме — скользит по поясу, утащите дальше 1,6 м — снимется на пол.'),
   ];
 
   // ---- Шоу ----
@@ -539,7 +636,11 @@ export function createWizard(app) {
 
   panel.replaceChildren(
     el('header', { class: 'brand' },
-      el('div', { class: 'logo' }, 'СЦЕНА', el('span', {}, '/конструктор')),
+      el('div', { class: 'badge kick' }, el('img', { src: 'assets/logo-512.webp', alt: 'Pink Noise' })),
+      el('div', { class: 'brand-t' },
+        el('div', { class: 'logo' }, el('b', { class: 'pk' }, 'PINK'), el('b', { class: 'nz' }, 'NOISE')),
+        el('span', { class: 'brand-sub' }, 'конструктор сцены'),
+      ),
       el('span', { class: 'ver' }, 'three.js r187'),
     ),
     nav,

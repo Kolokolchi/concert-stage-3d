@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { M } from './materials.js';
+import { M, TEX } from './materials.js';
 import { buildGate } from './truss.js';
 
 export const LED_MODES = [
@@ -10,6 +10,7 @@ export const LED_MODES = [
   { id: 4, name: 'Текст' },
   { id: 5, name: 'Заливка' },
   { id: 6, name: 'Полосы' },
+  { id: 7, name: 'Логотип' },
 ];
 
 const vertex = /* glsl */ `
@@ -28,6 +29,8 @@ const fragment = /* glsl */ `
   uniform vec3 uColA;
   uniform vec3 uColB;
   uniform sampler2D uText;
+  uniform sampler2D uLogo;
+  uniform float uModeT;
   uniform vec2 uPix;
   uniform vec2 uCab;
   uniform float uBands[16];
@@ -96,6 +99,72 @@ const fragment = /* glsl */ `
       float vig = smoothstep(1.9, 0.3, length(p * vec2(0.6, 1.0)));
       return uColA * (0.55 + 0.45 * kick) * (0.5 + 0.5 * vig);
     }
+    if (m == 7) { // логотип: сборка из пикселей, пульс в такт, блик, круговой эквалайзер
+      float R = 0.8 * (1.0 + 0.03 * kick);
+      vec2 q = p / R;
+      float r = length(q);
+      float a = atan(q.y, q.x);
+      // появление: пиксели вспыхивают от центра к краю всего экрана за 1,8 с
+      float rev = min(uModeT / 1.8, 2.0);
+      float rn = r / length(vec2(uPix.x / uPix.y, 1.0) / R);
+      float px = hash(floor(uv * uPix) + 7.0);
+      float key = px * 0.45 + rn * 0.55;
+      float shown = step(key, rev);
+      float spark = step(key, rev + 0.018) * (1.0 - shown);
+      // фон: медленные лучи в цветах шоу
+      float rays = pow(0.5 + 0.5 * sin(a * 9.0 + t * 0.5), 5.0);
+      vec3 bg = mix(uColA, uColB, 0.5 + 0.5 * sin(a * 2.0 - t * 0.35)) * rays * 0.22 * smoothstep(1.05, 2.4, r);
+      // кольцо-эквалайзер вокруг знака (низкие частоты сверху и снизу, высокие — по бокам)
+      float nb = 56.0;
+      float fa = (a / 6.28318 + 0.5) * nb;
+      float bi = floor(fa);
+      float sym = abs(cos((bi + 0.5) / nb * 6.28318 - 3.14159)); // 0 — верх/низ, 1 — бока
+      float h;
+      if (uAudio > 0.5) {
+        float fi = sym * 15.0;
+        int i0 = int(floor(fi));
+        int i1 = min(i0 + 1, 15);
+        h = mix(uBands[i0], uBands[i1], fract(fi));
+      } else {
+        float st = floor(uBeat * 2.0);
+        h = mix(hash(vec2(bi, st)), hash(vec2(bi, st + 1.0)), smoothstep(0.0, 1.0, fract(uBeat * 2.0)));
+        h *= (0.3 + 0.7 * (1.0 - sym)) * (0.45 + 0.6 * kick);
+      }
+      float gap = step(0.18, fract(fa)) * step(fract(fa), 0.82);
+      float r0 = 1.05;
+      float eq = step(r0, r) * step(r, r0 + 0.04 + h * 0.5) * gap * smoothstep(0.2, 0.9, rev);
+      vec3 eqc = mix(uColA, uColB, clamp((r - r0) / 0.5, 0.0, 1.0)) * (0.7 + 0.5 * kick);
+      // сам знак (в исходнике круг занимает радиус ≈ 0.425 от стороны)
+      vec2 luv = 0.5 + q * 0.425;
+      vec3 logo = texture2D(uLogo, luv).rgb;
+      float sat = max(logo.r, max(logo.g, logo.b)) - min(logo.r, min(logo.g, logo.b));
+      // контраст: в исходнике буквы и неоновый ореол близки по яркости, на экране они сливаются
+      float ll = dot(logo, vec3(0.3, 0.59, 0.11));
+      logo *= mix(0.55, 1.3, smoothstep(0.3, 0.7, ll)); // контраст по яркости, без сдвига оттенка
+      logo *= 0.85 + 0.2 * kick + sat * 0.5 * kick; // неон вспыхивает на долю, без пересвета в bloom
+      float sweep = fract(uBeat / 8.0) * 4.4 - 2.2;
+      logo += vec3(1.0, 0.85, 0.75) * exp(-pow(q.x * 0.8 + q.y * 0.6 - sweep, 2.0) * 22.0) * 0.25 * step(r, 1.0);
+      // звуковые волны из знака расходятся по бокам широкого экрана (мотив логотипа)
+      float ax = abs(q.x);
+      float wcol = floor(ax * 16.0);
+      float wl = fract(ax * 16.0);
+      float wh;
+      if (uAudio > 0.5) {
+        int wi = int(mod(wcol, 16.0));
+        wh = uBands[wi];
+      } else {
+        wh = hash(vec2(wcol, floor(uBeat * 4.0))) * (0.4 + 0.6 * kick);
+      }
+      wh = (0.03 + wh * 0.32) * exp(-max(ax - 1.1, 0.0) * 0.35);
+      float wy = min(abs(q.y - 0.31), abs(q.y + 0.31));
+      float wave = step(1.12, ax) * step(wy, wh) * step(0.3, wl) * step(wl, 0.7) * smoothstep(0.3, 1.0, rev);
+      vec3 wc = mix(vec3(1.0, 0.24, 0.55), vec3(1.0, 0.55, 0.1), step(0.0, q.x)); // PINK слева, NOISE справа
+      wc = mix(wc, q.x < 0.0 ? uColA : uColB, 0.3) * (0.55 + 0.45 * kick);
+      float mask = smoothstep(1.0, 0.975, r);
+      vec3 c = bg + eqc * eq + wc * wave * (1.0 - eq);
+      c = mix(c, logo, mask);
+      return c * shown + vec3(1.0, 0.9, 0.8) * spark * 0.9;
+    }
     if (m == 6) { // полосы
       float s = fract(p.x * 0.9 + p.y * 0.35 - uBeat * 0.5);
       float band = smoothstep(0.0, 0.08, s) * smoothstep(0.5, 0.42, s);
@@ -106,9 +175,11 @@ const fragment = /* glsl */ `
   }
 
   void main() {
-    vec2 g = vUv * uPix;
+    // логотипу нужна детализация: для него сетка пикселей втрое мельче (≈P10 вместо P31)
+    vec2 pix = uPix * (int(uMode + 0.5) == 7 ? 3.0 : 1.0);
+    vec2 g = vUv * pix;
     vec2 cell = floor(g);
-    vec2 uvq = (cell + 0.5) / uPix;
+    vec2 uvq = (cell + 0.5) / pix;
     vec3 col = content(uvq) * uBright * (1.0 + 0.35 * uAudio * (uLevel - 0.5));
 
     // Точечная структура пикселей — видна только вблизи, чтобы не было муара
@@ -184,6 +255,8 @@ export class LedScreen {
       uColA: { value: new THREE.Color(1, 0.2, 0.4) },
       uColB: { value: new THREE.Color(0.1, 0.4, 1) },
       uText: { value: this.textTex },
+      uLogo: { value: TEX.logo },
+      uModeT: { value: 10 },
       uPix: { value: new THREE.Vector2(width * 32, height * 32) },
       uCab: { value: new THREE.Vector2(width * 2, height * 2) },
       uBands: { value: new Float32Array(16) },
@@ -246,6 +319,8 @@ export class LedScreen {
 
     this.mode = 1;
     this.brightness = 1;
+    this._lastMode = -1;
+    this._modeStart = 0;
     this._avg = new THREE.Color();
   }
 
@@ -271,14 +346,19 @@ export class LedScreen {
     const u = this.uniforms;
     u.uTime.value = time;
     u.uBeat.value = beat;
+    if (this.mode !== this._lastMode) {
+      this._lastMode = this.mode;
+      this._modeStart = time;
+    }
     u.uMode.value = this.mode;
+    u.uModeT.value = time - this._modeStart;
     u.uBright.value = this.brightness * master;
     u.uColA.value.copy(colA);
     u.uColB.value.copy(colB);
 
     // Средний цвет экрана → интенсивность заливающего света
     if (this.areaLight) {
-      const coverage = [0, 0.45, 0.4, 0.22, 0.12, 0.75, 0.3][this.mode] ?? 0;
+      const coverage = [0, 0.45, 0.4, 0.22, 0.12, 0.75, 0.3, 0.3][this.mode] ?? 0;
       this._avg.copy(colA).lerp(colB, 0.5);
       this.areaLight.color.copy(this._avg);
       this.areaLight.intensity = coverage * this.brightness * master * 6 * Math.min(1.6, (this.width * this.height) / 60);

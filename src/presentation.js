@@ -125,7 +125,7 @@ export class Presentation {
     show.state.master = 0;
     const led = this.world.ledCtl;
     led.setText(this.title);
-    led.mode = 4;
+    led.mode = 7; // в темноте на экране собирается логотип
     led.brightness = 0;
 
     this.hits = { blinder: -1, strobe: -1 };
@@ -189,8 +189,9 @@ export class Presentation {
       this.prerollT += dt;
       const k = clamp(this.prerollT / PREROLL, 0, 1);
       this.env.house = lerp(this.houseBefore, 0.02, smooth(k));
-      led.brightness = 0.55 * smooth(k);
+      led.brightness = 0.75 * smooth(k);
       show.state.master = 0;
+      show.ledMaster = 1; // свет ещё погашен, а логотип на экране уже собирается
       if (this.cameraMode === 'auto') this.applyShot(this.shots.wide, k * 0.5);
       if (this.prerollT >= PREROLL) {
         this.audio.play();
@@ -224,6 +225,11 @@ export class Presentation {
       this.env.house = lerp(0.02, Math.max(0.3, this.houseBefore), smooth(Math.min(1, this.endT / 4)));
       show.state.master = Math.max(0, 1 - this.endT / 2.5);
       this.energy *= 0.98;
+      if (this.endT > 3.2 && this.world.ledCtl.mode !== 7) {
+        this.world.ledCtl.mode = 7; // после «СПАСИБО!» — логотип
+        this.world.ledCtl.brightness = 0.8;
+      }
+      this.show.ledMaster = this.endT > 3.2 ? Math.min(1, (this.endT - 3.2) / 0.6) : null;
       if (this.cameraMode === 'auto' && this.shot) this.applyShot(this.shot, 1);
     }
     this.emit();
@@ -247,6 +253,7 @@ export class Presentation {
     const show = this.show;
     const led = this.world.ledCtl;
     show.state.blackout = false;
+    show.ledMaster = sec.kind === 'intro' ? 1 : null;
     switch (sec.kind) {
       case 'intro':
         show.applyPreset(PRESET('Баллада'));
@@ -254,8 +261,8 @@ export class Presentation {
         show.set('floor', 'intensity', 0);
         show.set('mid', 'intensity', 0.6);
         show.state.haze = 0.75;
-        led.mode = 4;
-        led.brightness = 0.55;
+        led.mode = 7;
+        led.brightness = 0.7;
         led.setText(this.title);
         break;
       case 'groove':

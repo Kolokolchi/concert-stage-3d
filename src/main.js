@@ -9,6 +9,7 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 
 import { initTextures } from './materials.js';
 import { LightPool } from './fixtures.js';
+import { HAZE, HazePass, updateAir } from './haze.js';
 import { Show } from './show.js';
 import { World } from './world.js';
 import { Planner } from './planner.js';
@@ -82,13 +83,15 @@ let lastTitle = cfg.show.title;
 const show = new Show({ ...world.lights, led: world.ledCtl, strobeLight, blinderLight });
 show.setFocus(world.focusPoints());
 
-// Постобработка: MSAA-цель + bloom
-const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+// Постобработка: MSAA-цель (+ глубина для мягкого обрыва лучей) → лучи в дыму → bloom
+const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1) });
 const composer = new EffectComposer(renderer, rt);
 composer.setPixelRatio(dpr);
 composer.setSize(window.innerWidth, window.innerHeight);
 const renderPass = new RenderPass(scene, camera);
 composer.addPass(renderPass);
+const hazePass = new HazePass(scene, camera);
+composer.addPass(hazePass);
 const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.75, 0.55, 0.8);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
@@ -102,6 +105,10 @@ const env = {
     this._house = v;
     scene.environmentIntensity = 0.04 + v * 0.6;
   },
+  get clumps() { return HAZE.clump; },
+  set clumps(v) { HAZE.clump = v; },
+  get wind() { return HAZE.wind; },
+  set wind(v) { HAZE.wind = v; },
   crowd: true,
   dance: true,
 };
@@ -240,7 +247,10 @@ const planner = new Planner({
   renderer, scene, world, camera, controls, env,
   getViewShift: viewShift,
   onSelect: () => wizard?.refresh(),
-  onMoved: () => wizard?.refresh(),
+  onMoved: () => {
+    syncRig(); // прибор перевесили с пола на ферму и т. п. — у шоу новые группы
+    wizard?.refresh();
+  },
   onCommit: () => {
     dirty = true; // пересборка подтянет то, что зависит от расстановки (зрители вокруг FOH, точки фокуса)
   },
@@ -265,12 +275,25 @@ function scheduleSave() {
   saveTimer = setTimeout(() => saveConfig(cfg), 400);
 }
 
+let rigSeen = -1;
+let pendingSelect = null;
+function syncRig() {
+  if (world.rigVersion === rigSeen) return;
+  rigSeen = world.rigVersion;
+  show.setRig(world.lights);
+}
+
 function rebuild() {
-  const changed = world.build(cfg);
-  if (changed.has('lights')) show.setRig(world.lights);
+  world.build(cfg);
+  const changed = world.lastChanged;
+  syncRig();
   show.setFocus(world.focusPoints());
   if (changed.has('venue')) applyVenueLook();
   planner.refresh(changed.has('venue'));
+  if (pendingSelect && world.items.has(pendingSelect)) {
+    planner.select(pendingSelect);
+    pendingSelect = null;
+  }
   if (cfg.show.title !== lastTitle) {
     lastTitle = cfg.show.title;
     world.ledCtl.setText(cfg.show.title || 'LIVE');
@@ -319,6 +342,10 @@ const appApi = {
     } else flyTo(key);
   },
   setPlanView,
+  /** Выделить объект, как только он появится после пересборки (добавленный прибор). */
+  selectSoon(id) {
+    pendingSelect = id;
+  },
   setHint(html) {
     hintEl.innerHTML = html;
   },
@@ -349,7 +376,12 @@ consoleUI = buildConsole(wizard.consoleMount, {
   toast,
   groupsInfo: () => {
     const g = world.lights.groups;
-    const t = (list) => (list.length ? `${list.length} ${list[0].isBeam ? 'beam' : 'wash'}` : 'нет');
+    const t = (list) => {
+      if (!list.length) return 'нет';
+      const by = {};
+      for (const f of list) by[f.spec.name] = (by[f.spec.name] || 0) + 1;
+      return Object.entries(by).map(([k, n]) => `${n} ${k}`).join(' + ');
+    };
     return `Фронт — ${t(g.front)} · Середина — ${t(g.mid)} · Пол — ${t(g.floor)}. Цвета LED следуют за «Серединой».`;
   },
 });
@@ -426,6 +458,7 @@ setInterval(() => audio.update(), 200);
 const timer = new THREE.Timer();
 timer.connect(document);
 const beatDot = document.getElementById('beat-dot');
+const kickBadges = [...document.querySelectorAll('.badge.kick')]; // логотипы пульсируют в такт
 const fpsEl = document.getElementById('hud-fps');
 const stripColor = new THREE.Color();
 let fpsFrames = 0;
@@ -458,6 +491,15 @@ renderer.setAnimationLoop((ts) => {
 
   const cam = planner.camera;
   show.update(dt, cam);
+  HAZE.advance(dt);
+  updateAir(scene.fog, {
+    venueFog: world.parts.venue?.fog,
+    flat: planner.is2D,
+    haze: show.state.haze,
+    groups: world.lights.groups,
+    strobe: strobeLight.intensity / 2500,
+    blinder: blinderLight.intensity / 3600,
+  });
 
   show.frontColor(stripColor);
   if (world.stripMat) world.stripMat.color.copy(stripColor).multiplyScalar(2.2);
@@ -471,6 +513,8 @@ renderer.setAnimationLoop((ts) => {
   }
 
   beatDot.classList.toggle('on', show.beat % 1 < 0.15);
+  const kick = Math.exp(-(((show.beat % 1) + 1) % 1) * 5).toFixed(3);
+  for (const b of kickBadges) b.style.setProperty('--kick', kick);
 
   fpsFrames++;
   fpsTime += rawDt;
@@ -482,6 +526,7 @@ renderer.setAnimationLoop((ts) => {
 
   planner.update();
   renderPass.camera = cam;
+  hazePass.camera = cam;
   composer.render(dt);
 
   if (first) {
@@ -513,4 +558,4 @@ new MutationObserver(updateViewOffset).observe(document.body, { attributes: true
 updateViewOffset();
 
 // Для отладки из консоли
-window.__stage = { scene, camera, controls, show, world, renderer, composer, cameraCtl, camAnim, env, planner, audio, presentation, wizard, app: appApi, get cfg() { return cfg; } };
+window.__stage = { scene, camera, controls, show, world, renderer, composer, cameraCtl, camAnim, env, planner, audio, presentation, wizard, haze: HAZE, app: appApi, get cfg() { return cfg; } };

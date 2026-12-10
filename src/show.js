@@ -65,7 +65,8 @@ function groupDefaults(group) {
   };
   if (group === 'front') return { ...base, zoom: 24, focus: 'stage', yaw: 180, pitch: -48 };
   if (group === 'mid') return { ...base, zoom: 4, move: 'fan', yaw: 0, pitch: -35, colorA: '#2a7bff' };
-  return { ...base, zoom: 6, move: 'fan', yaw: 0, pitch: 62, colorA: '#c42aff', size: 0.45 };
+  // «Пол»: поворот и наклон — отклонение от направления на сцену (см. Show.stageAim)
+  return { ...base, zoom: 6, move: 'fan', yaw: 0, pitch: 4, colorA: '#c42aff', size: 0.45 };
 }
 
 // ---------- Пресеты (сцены) ----------
@@ -78,7 +79,7 @@ export const PRESETS = [
     haze: 0.55,
     front: { colorMode: 'static', colorA: '#ffb347', dimMode: 'on', intensity: 1, move: 'focus', focus: 'stage', zoom: 30 },
     mid: { colorMode: 'gradient', colorA: '#ff8a3d', colorB: '#ffd27a', dimMode: 'wave', speed: 0.5, intensity: 0.7, move: 'wave', yaw: 0, pitch: -55, size: 0.25, spread: 0.6, zoom: 6 },
-    floor: { colorMode: 'static', colorA: '#ff6a00', dimMode: 'on', intensity: 0.6, move: 'fan', yaw: 0, pitch: 70, size: 0.3, speed: 0.4, zoom: 8 },
+    floor: { colorMode: 'static', colorA: '#ff6a00', dimMode: 'on', intensity: 0.6, move: 'fan', yaw: 0, pitch: 4, size: 0.3, speed: 0.4, zoom: 8 },
   },
   {
     name: 'Рок',
@@ -86,7 +87,7 @@ export const PRESETS = [
     haze: 0.7,
     front: { colorMode: 'split', colorA: '#ff2a2a', colorB: '#ffffff', dimMode: 'on', intensity: 1, move: 'focus', focus: 'stage', zoom: 26 },
     mid: { colorMode: 'chase', colorA: '#ff2a2a', colorB: '#ffffff', dimMode: 'chase', speed: 1, intensity: 1, move: 'sweep', yaw: 0, pitch: -40, size: 0.6, spread: 0.3, zoom: 3 },
-    floor: { colorMode: 'static', colorA: '#ff2a2a', dimMode: 'pulse', speed: 1, intensity: 1, move: 'fan', yaw: 0, pitch: 55, size: 0.85, zoom: 4 },
+    floor: { colorMode: 'static', colorA: '#ff2a2a', dimMode: 'pulse', speed: 1, intensity: 1, move: 'fan', yaw: 0, pitch: 0, size: 0.85, zoom: 4 },
   },
   {
     name: 'Клуб',
@@ -94,15 +95,15 @@ export const PRESETS = [
     haze: 0.8,
     front: { colorMode: 'rainbow', dimMode: 'pulse', speed: 1, intensity: 0.8, move: 'circle', yaw: 180, pitch: -50, size: 0.35, spread: 0.5, zoom: 18 },
     mid: { colorMode: 'rainbow', dimMode: 'chase', speed: 1, intensity: 1, move: 'circle', yaw: 0, pitch: -30, size: 0.55, spread: 0.5, zoom: 3 },
-    floor: { colorMode: 'rainbow', dimMode: 'pulse', speed: 0.5, intensity: 1, move: 'eight', yaw: 0, pitch: 60, size: 0.55, spread: 0.3, zoom: 4 },
+    floor: { colorMode: 'rainbow', dimMode: 'pulse', speed: 0.5, intensity: 1, move: 'eight', yaw: 0, pitch: 3, size: 0.55, spread: 0.3, zoom: 4 },
   },
   {
     name: 'Баллада',
-    led: { mode: 4, brightness: 0.4 },
+    led: { mode: 7, brightness: 0.55 },
     haze: 0.65,
     front: { colorMode: 'static', colorA: '#8fa8ff', dimMode: 'on', intensity: 0.75, move: 'focus', focus: 'singer', size: 0, zoom: 12 },
     mid: { colorMode: 'static', colorA: '#3d2bff', dimMode: 'wave', speed: 0.25, intensity: 0.45, move: 'wave', yaw: 0, pitch: -70, size: 0.15, spread: 0.5, zoom: 5 },
-    floor: { colorMode: 'gradient', colorA: '#2244ff', colorB: '#9b5bff', dimMode: 'on', intensity: 0.55, move: 'fan', yaw: 0, pitch: 80, size: 0.18, speed: 0.25, zoom: 6 },
+    floor: { colorMode: 'gradient', colorA: '#2244ff', colorB: '#9b5bff', dimMode: 'on', intensity: 0.55, move: 'fan', yaw: 0, pitch: 6, size: 0.18, speed: 0.25, zoom: 6 },
   },
   {
     name: 'Неон',
@@ -110,7 +111,7 @@ export const PRESETS = [
     haze: 0.75,
     front: { colorMode: 'split', colorA: '#ff2ad4', colorB: '#2ad4ff', dimMode: 'on', intensity: 0.85, move: 'focus', focus: 'stage', size: 0.6, zoom: 22 },
     mid: { colorMode: 'gradient', colorA: '#ff2ad4', colorB: '#2ad4ff', dimMode: 'wave', speed: 1, intensity: 1, move: 'wave', yaw: 0, pitch: -35, size: 0.5, spread: 0.7, zoom: 3 },
-    floor: { colorMode: 'gradient', colorA: '#2ad4ff', colorB: '#ff2ad4', dimMode: 'on', intensity: 1, move: 'cross', yaw: 0, pitch: 58, size: 0.6, speed: 0.5, zoom: 4 },
+    floor: { colorMode: 'gradient', colorA: '#2ad4ff', colorB: '#ff2ad4', dimMode: 'on', intensity: 1, move: 'cross', yaw: 0, pitch: 2, size: 0.6, speed: 0.5, zoom: 4 },
   },
   {
     name: 'Огонь',
@@ -118,7 +119,7 @@ export const PRESETS = [
     haze: 0.7,
     front: { colorMode: 'gradient', colorA: '#ff2200', colorB: '#ffaa00', dimMode: 'flicker', speed: 1, intensity: 0.9, move: 'focus', focus: 'stage', size: 0.5, zoom: 26 },
     mid: { colorMode: 'chase', colorA: '#ff3300', colorB: '#ffb000', dimMode: 'flicker', speed: 1, intensity: 1, move: 'chaos', yaw: 0, pitch: -45, size: 0.45, zoom: 5 },
-    floor: { colorMode: 'static', colorA: '#ff5a00', dimMode: 'pulse', speed: 2, intensity: 1, move: 'chaos', yaw: 0, pitch: 65, size: 0.5, zoom: 6 },
+    floor: { colorMode: 'static', colorA: '#ff5a00', dimMode: 'pulse', speed: 2, intensity: 1, move: 'chaos', yaw: 0, pitch: 2, size: 0.5, zoom: 6 },
   },
   {
     name: 'Лёд',
@@ -126,7 +127,7 @@ export const PRESETS = [
     haze: 0.6,
     front: { colorMode: 'static', colorA: '#bfe6ff', dimMode: 'on', intensity: 1, move: 'focus', focus: 'stage', zoom: 28 },
     mid: { colorMode: 'static', colorA: '#2ad4ff', dimMode: 'on', intensity: 0.9, move: 'sweep', yaw: 0, pitch: -50, size: 0.4, speed: 0.25, spread: 0.2, zoom: 3 },
-    floor: { colorMode: 'gradient', colorA: '#ffffff', colorB: '#2ad4ff', dimMode: 'on', intensity: 0.9, move: 'fan', yaw: 0, pitch: 72, size: 0.55, speed: 0.25, zoom: 5 },
+    floor: { colorMode: 'gradient', colorA: '#ffffff', colorB: '#2ad4ff', dimMode: 'on', intensity: 0.9, move: 'fan', yaw: 0, pitch: 4, size: 0.55, speed: 0.25, zoom: 5 },
   },
   {
     name: 'Хаос',
@@ -134,7 +135,7 @@ export const PRESETS = [
     haze: 0.85,
     front: { colorMode: 'random', dimMode: 'flicker', speed: 1, intensity: 0.8, move: 'chaos', yaw: 180, pitch: -45, size: 0.5, zoom: 18 },
     mid: { colorMode: 'random', dimMode: 'strobe', speed: 1, intensity: 1, move: 'chaos', yaw: 0, pitch: -20, size: 0.8, zoom: 3 },
-    floor: { colorMode: 'random', dimMode: 'flicker', speed: 1, intensity: 1, move: 'chaos', yaw: 0, pitch: 55, size: 0.8, zoom: 4 },
+    floor: { colorMode: 'random', dimMode: 'flicker', speed: 1, intensity: 1, move: 'chaos', yaw: 0, pitch: 0, size: 0.8, zoom: 4 },
   },
 ];
 
@@ -147,6 +148,7 @@ function hash(a, b) {
 
 const _tmpC = new THREE.Color();
 const _tmpV = new THREE.Vector3();
+const RAD = 180 / Math.PI;
 
 /**
  * Световая программа: из состояния пульта считает цвет, яркость и направление каждого прибора.
@@ -158,6 +160,7 @@ export class Show {
     this.strobes = strobes;
     this.led = led;
     this.clock = null; // внешний источник долей (музыка): () => beat
+    this.ledMaster = null; // отдельный мастер экрана (финал шоу: свет погас, логотип светится)
     this.strobeLight = strobeLight;
     this.blinderLight = blinderLight;
 
@@ -215,6 +218,7 @@ export class Show {
     if (snap.led && this.led) Object.assign(this.led, snap.led);
     this.blinderHold = false;
     this.strobeHold = false;
+    this.ledMaster = null;
     this.emit('restore');
   }
 
@@ -368,8 +372,23 @@ export class Show {
       default:
         break;
     }
+    if (group === 'floor') {
+      // напольный прибор (на полу, сцене или колонке) где бы ни стоял — светит на сцену,
+      // а движение группы раскачивает луч вокруг этого направления
+      const [y0, p0] = this.stageAim(fixture);
+      yaw += y0;
+      pitch += p0;
+    }
     // фронтальные приборы смотрят в сторону сцены: yaw 180°
     fixture.aimYawPitch(yaw, pitch);
+  }
+
+  /** Углы (yaw, pitch в градусах) от прибора на сцену — на уровень груди артистов, с лёгким разведением по ширине. */
+  stageAim(fixture) {
+    const p = fixture.worldPivot;
+    const s = FOCUS_POINTS.stage.p;
+    _tmpV.set(s.x + p.x * 0.35, s.y + 1.2, s.z).sub(p);
+    return [Math.atan2(_tmpV.x, _tmpV.z) * RAD, Math.atan2(_tmpV.y, Math.hypot(_tmpV.x, _tmpV.z)) * RAD];
   }
 
   update(dt, camera) {
@@ -425,7 +444,7 @@ export class Show {
       this.ledColA.set(ms.colorA);
       this.ledColB.set(ms.colorB);
     }
-    if (this.led) this.led.update(this.time, this.beat, this.ledColA, this.ledColB, master);
+    if (this.led) this.led.update(this.time, this.beat, this.ledColA, this.ledColB, this.ledMaster ?? master);
   }
 
   /** Средний цвет света — для LED-полосы на фасаде и подсветки площадки. */

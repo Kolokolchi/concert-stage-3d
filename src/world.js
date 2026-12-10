@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { VENUES, TRUSS_TYPES, PA_SYSTEMS } from './config.js';
+import { VENUES, TRUSS_TYPES, PA_SYSTEMS, ARRAY_SYSTEMS, FIXTURE_TYPES } from './config.js';
+import { FIXTURE_SPEC } from './fixtures.js';
 import { clamp, DEG, disposeObject, boundsOf, round } from './util.js';
 import { buildVenue, buildAudience, clampToVenue } from './venue.js';
 import { buildStage } from './stage.js';
@@ -61,15 +62,16 @@ export function computeDims(cfg) {
   if (so.system !== 'none') {
     const hungOnWings = so.system === 'line' && !!truss?.wings;
     const baseX = truss ? truss.halfX : stage.hw + 1;
-    const paX = hungOnWings ? (truss.halfX + truss.wingX) / 2 : baseX + 2.6;
+    const paX = hungOnWings ? (truss.halfX + truss.wingX) / 2 : so.system === 'tripod' ? stage.hw + 1.5 : baseX + 2.6;
     const paZ = hungOnWings ? truss.halfZ : stage.front + 0.4;
     const towerH = Math.min(truss ? truss.height : 8.5, V.ceiling ? V.ceiling - 1.2 : 99);
     const hangTop = hungOnWings ? truss.bottom - 0.55 : towerH - 0.75;
-    const maxBoxes = so.system === 'line' ? clamp(Math.floor((hangTop - 2.6) / 0.36), 2, 16) : 0;
+    const maxBoxes = so.system === 'line' ? clamp(Math.floor((hangTop - 2.6) / 0.36), 2, 16) : ARRAY_SYSTEMS[so.system] || 0;
     sound = {
       system: so.system, hungOnWings, paX, paZ, hangTop, towerH,
       boxes: Math.min(so.boxes, maxBoxes), maxBoxes,
       subs: so.subs, frontSubs: so.frontSubs, fills: so.fills, foh: so.foh,
+      sidefills: so.sidefills && W >= 6,
     };
   }
 
@@ -161,6 +163,8 @@ export class World {
     this.cfg = null;
     this.d = null;
     this.accents = [];
+    this.rigVersion = 0; // растёт, когда меняется состав групп света (шоу берёт новые группы)
+    this._groupSig = null;
   }
 
   build(cfg) {
@@ -181,19 +185,19 @@ export class World {
       const b = buildBackline(cfg.stage.backline, d.stage, cfg.stage.riser);
       return { items: b.items, accents: b.accents };
     });
-    part('lights', key(d.lights, d.truss, d.stage, d.led), () => buildLightRig(d));
+    const fxTypes = Object.entries(cfg.fx).filter(([, v]) => v.t).map(([k, v]) => `${k}:${v.t}`).sort();
+    part('lights', key(d.lights, d.truss, d.stage, d.led, fxTypes, cfg.extra), () => buildLightRig(d, cfg));
     part('pa', key(d.sound, d.truss, d.stage, d.foh, d.venue.type), () => buildPA(d.sound, d));
     this.applyLayout();
     const excl = this._exclusions();
     part('audience', key(cfg.venue, d.audience, d.venue, excl), () => buildAudience(cfg.venue, d, excl));
 
-    if (changed.has('lights')) {
-      const L = this.parts.lights;
-      this.pool.assign([L.groups.front, L.groups.floor, L.groups.mid]);
-    }
+    if (changed.has('lights')) this._groupSig = null;
+    this._regroup();
     if (changed.has('lights') || changed.has('audience')) this._placeEffectLights();
 
     this.accents = [...(this.parts.venue.accents || []), ...(this.parts.backline.accents || [])];
+    this.lastChanged = changed;
     return changed;
   }
 
@@ -211,6 +215,7 @@ export class World {
     res.group.name = res.group.name || name;
     for (const it of res.items || []) {
       it.object.userData.itemId = it.id;
+      if (it.riser && !it.supports) it.supports = [{ x: 0, z: 0, w: it.riser.w, d: it.riser.d, h: it.riser.h }];
       if (!it.object.parent) res.group.add(it.object);
       this.items.set(it.id, it);
     }
@@ -264,7 +269,9 @@ export class World {
 
   applyLayout() {
     const L = this.cfg.layout;
-    const list = [...this.items.values()].sort((a, b) => (b.riser ? 1 : 0) - (a.riser ? 1 : 0));
+    // сначала опоры (подиумы, колонки), потом то, что на них стоит, приборы — последними
+    const rank = (it) => (it.riser ? 0 : it.light ? 3 : it.supports ? 1 : 2);
+    const list = [...this.items.values()].sort((a, b) => rank(a) - rank(b));
     for (const it of list) {
       const o = L[it.id];
       if (o) this._place(it, o[0], o[1], o[2]);
@@ -273,6 +280,7 @@ export class World {
   }
 
   _place(it, x, z, rot) {
+    if (it.light) return this._placeLight(it, x, z, rot);
     [x, z] = clampToVenue(this.d, x, z);
     it.x = x;
     it.z = z;
@@ -282,17 +290,63 @@ export class World {
     if (it.fixtures) for (const fx of it.fixtures) fx.finalize();
   }
 
-  /** Высота опоры в точке: подиум → сцена → пол. */
+  /**
+   * Прибор: на ферме — повисает на ближайшем поясе фермы; иначе встаёт на то, что под ним:
+   * верх колонки или саба, подиум, сцену или пол. Колонка под прибором становится его «хозяином»:
+   * когда её двигают, прибор едет вместе с ней.
+   */
+  _placeLight(it, x, z, rot) {
+    const fx = it.fixtures[0];
+    const want = this.cfg.fx[it.id]?.m || it.light.home;
+    let y = 0;
+    let chord = null;
+    let host = null;
+    if (want === 'truss') {
+      const sn = this._trussSnap(x, z);
+      if (sn) {
+        ({ x, z, y } = sn);
+        chord = sn.chord;
+      }
+    }
+    if (!chord) {
+      [x, z] = clampToVenue(this.d, x, z);
+      const sp = this.supportAt(x, z, it);
+      y = sp.y;
+      host = sp.host?.speaker ? sp.host : null;
+    }
+    it.x = x;
+    it.z = z;
+    it.rot = rot;
+    it.mount = chord ? 'truss' : host ? 'speaker' : 'floor';
+    it.chord = chord;
+    it.hostId = host ? host.id : null;
+    it.hostOff = host ? this._toLocal(host, x, z) : null;
+    fx.setHanging(!!chord);
+    it.object.position.set(x, y, z);
+    it.object.rotation.y = rot * DEG;
+    fx.finalize();
+  }
+
+  _toLocal(r, x, z) {
+    const dx = x - r.x;
+    const dz = z - r.z;
+    const c = Math.cos(r.rot * DEG);
+    const s = Math.sin(r.rot * DEG);
+    return [dx * c - dz * s, dx * s + dz * c];
+  }
+
+  _toWorld(r, lx, lz) {
+    const c = Math.cos(r.rot * DEG);
+    const s = Math.sin(r.rot * DEG);
+    return [r.x + lx * c + lz * s, r.z - lx * s + lz * c];
+  }
+
+  /** Высота опоры в точке для обычных объектов: подиум → сцена → пол. */
   surfaceAt(x, z, it) {
     if (it.surface === 'ground') return 0;
     for (const r of this.items.values()) {
       if (!r.riser || r === it || r.x === undefined) continue;
-      const dx = x - r.x;
-      const dz = z - r.z;
-      const c = Math.cos(r.rot * DEG);
-      const s = Math.sin(r.rot * DEG);
-      const lx = dx * c - dz * s;
-      const lz = dx * s + dz * c;
+      const [lx, lz] = this._toLocal(r, x, z);
       if (Math.abs(lx) <= r.riser.w / 2 && Math.abs(lz) <= r.riser.d / 2) return r.object.position.y + r.riser.h;
     }
     const S = this.d.stage;
@@ -300,11 +354,95 @@ export class World {
     return 0;
   }
 
-  moveItem(id, x, z, rot) {
+  /** Для приборов: самая высокая опора в точке (верх колонки, саба, подиума, сцена, пол) и её владелец. */
+  supportAt(x, z, it) {
+    const S = this.d.stage;
+    let y = Math.abs(x) <= S.hw && Math.abs(z) <= S.D / 2 ? S.H : 0;
+    let host = null;
+    for (const r of this.items.values()) {
+      if (!r.supports || r === it || r.light || r.x === undefined) continue;
+      const [lx, lz] = this._toLocal(r, x, z);
+      for (const sp of r.supports) {
+        if (Math.abs(lx - sp.x) > sp.w / 2 || Math.abs(lz - sp.z) > sp.d / 2) continue;
+        const top = r.object.position.y + sp.h;
+        if (top > y + 1e-3) {
+          y = top;
+          host = r;
+        }
+      }
+    }
+    return { y, host };
+  }
+
+  /** Пояса фермы, на которые можно повесить прибор (концы не доходят до углов на 0,4 м). */
+  trussChords() {
+    const t = this.d.truss;
+    if (!t) return [];
+    const i = 0.4;
+    const out = [];
+    const seg = (name, x0, z0, x1, z1) => out.push({ name, x0, z0, x1, z1 });
+    seg('front', -t.halfX + i, t.halfZ, t.halfX - i, t.halfZ);
+    if (t.roof) {
+      seg('mid', -t.halfX + i, t.midZ, t.halfX - i, t.midZ);
+      seg('back', -t.halfX + i, -t.halfZ, t.halfX - i, -t.halfZ);
+      seg('side', -t.halfX, -t.halfZ + i, -t.halfX, t.halfZ - i);
+      seg('side', t.halfX, -t.halfZ + i, t.halfX, t.halfZ - i);
+    }
+    if (t.wings) {
+      seg('wing', -t.wingX + i, t.halfZ, -t.halfX - i, t.halfZ);
+      seg('wing', t.halfX + i, t.halfZ, t.wingX - i, t.halfZ);
+    }
+    return out;
+  }
+
+  _trussSnap(x, z) {
+    let best = null;
+    for (const c of this.trussChords()) {
+      const dx = c.x1 - c.x0;
+      const dz = c.z1 - c.z0;
+      const L2 = dx * dx + dz * dz;
+      const k = L2 ? clamp(((x - c.x0) * dx + (z - c.z0) * dz) / L2, 0, 1) : 0;
+      const px = c.x0 + dx * k;
+      const pz = c.z0 + dz * k;
+      const dist = Math.hypot(x - px, z - pz);
+      if (!best || dist < best.dist) best = { x: px, z: pz, dist, chord: c.name };
+    }
+    if (best) best.y = this.d.truss.bottom - 0.03;
+    return best;
+  }
+
+  _setFxMount(it, m) {
+    const fx = this.cfg.fx;
+    const e = { ...(fx[it.id] || {}) };
+    if (!m || m === it.light.home) delete e.m;
+    else e.m = m;
+    if (Object.keys(e).length) fx[it.id] = e;
+    else delete fx[it.id];
+  }
+
+  /** Приборы, стоящие на колонке, едут вместе с ней. */
+  _carry(host) {
+    if (!host.supports || host.light) return;
+    for (const it of this.items.values()) {
+      if (!it.light || it.hostId !== host.id || !it.hostOff) continue;
+      const [x, z] = this._toWorld(host, it.hostOff[0], it.hostOff[1]);
+      this._placeLight(it, x, z, it.rot);
+      this.cfg.layout[it.id] = [round(it.x, 0.01), round(it.z, 0.01), Math.round(it.rot)];
+    }
+  }
+
+  /** drag — перетаскивание мышью: прибор, утащенный от фермы дальше 1,6 м, снимается с неё на пол. */
+  moveItem(id, x, z, rot, drag = false) {
     const it = this.items.get(id);
     if (!it) return null;
+    if (it.light && drag && it.mount === 'truss') {
+      const sn = this._trussSnap(x, z);
+      if (!sn || sn.dist > 1.6) this._setFxMount(it, 'floor');
+    }
     this._place(it, x, z, rot);
     this.cfg.layout[id] = [round(it.x, 0.01), round(it.z, 0.01), Math.round(rot)];
+    this._carry(it);
+    this._regroup();
     return it;
   }
 
@@ -312,16 +450,116 @@ export class World {
     const it = this.items.get(id);
     if (!it) return;
     delete this.cfg.layout[id];
+    if (it.light) this._setFxMount(it, null);
     this._place(it, it.home[0], it.home[1], it.homeRot);
+    this._carry(it);
+    this._regroup();
   }
 
   resetLayout() {
     for (const id of Object.keys(this.cfg.layout)) delete this.cfg.layout[id];
+    for (const it of this.items.values()) if (it.light) this._setFxMount(it, null);
     this.applyLayout();
+    this._regroup();
+  }
+
+  /**
+   * Сменить крепление прибора: 'truss' — на ближайший пояс фермы, 'speaker' — на верх ближайшей колонки,
+   * 'floor' — снять с колонки или фермы на пол/сцену рядом. Возвращает текст ошибки или null.
+   */
+  setMount(id, mount) {
+    const it = this.items.get(id);
+    if (!it?.light) return 'это не прибор';
+    if (mount === 'truss') {
+      if (!this.d.truss) return 'нет фермы';
+      this._setFxMount(it, 'truss');
+      this.moveItem(id, it.x, it.z, it.rot);
+      return null;
+    }
+    if (mount === 'speaker') {
+      const p = this._nearestSpeakerTop(it.x, it.z);
+      if (!p) return 'нет колонок';
+      this._setFxMount(it, 'floor');
+      this.moveItem(id, p[0], p[1], it.rot);
+      return null;
+    }
+    let { x, z } = it;
+    if (it.mount === 'truss') {
+      // с фермы — вниз на сцену, под пояс
+      const S = this.d.stage;
+      x = clamp(x, -S.hw + 0.4, S.hw - 0.4);
+      z = clamp(z, S.back + 0.4, S.front - 0.5);
+    }
+    this._setFxMount(it, 'floor');
+    [x, z] = this._freeSpotNear(x, z, it);
+    this.moveItem(id, x, z, it.rot);
+    return null;
+  }
+
+  _nearestSpeakerTop(x, z) {
+    let best = null;
+    for (const r of this.items.values()) {
+      if (!r.speaker || !r.supports?.length || r.x === undefined) continue;
+      const sp = r.supports.reduce((a, b) => (b.h > a.h ? b : a));
+      const [wx, wz] = this._toWorld(r, sp.x, sp.z);
+      const dist = Math.hypot(wx - x, wz - z);
+      if (!best || dist < best.dist) best = { dist, p: [round(wx, 0.01), round(wz, 0.01)] };
+    }
+    return best?.p || null;
+  }
+
+  /** Ближайшая к (x, z) точка, где под прибором нет колонки. */
+  _freeSpotNear(x, z, it) {
+    if (!this.supportAt(x, z, it).host?.speaker) return [x, z];
+    for (let r = 0.4; r <= 4; r += 0.2) {
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2;
+        const px = x + Math.cos(a) * r;
+        const pz = z + Math.sin(a) * r;
+        if (!this.supportAt(px, pz, it).host?.speaker) return [round(px, 0.1), round(pz, 0.1)];
+      }
+    }
+    return [x, z];
+  }
+
+  /**
+   * Группы шоу — по фактическому креплению: передний пояс и крылья фермы → «Фронт»,
+   * остальная ферма → «Середина», пол и колонки → «Пол». Внутри группы — слева направо (для чейзов).
+   */
+  _regroup() {
+    const L = this.parts.lights;
+    if (!L) return false;
+    const groups = { front: [...(L.standFixtures || [])], mid: [], floor: [] };
+    for (const it of L.items || []) {
+      if (!it.light || !this.items.has(it.id)) continue;
+      const g = it.mount === 'truss' ? (it.chord === 'front' || it.chord === 'wing' ? 'front' : 'mid') : 'floor';
+      it.group = g;
+      groups[g].push(it.fixtures[0]);
+    }
+    for (const list of Object.values(groups)) list.sort((a, b) => a.worldPivot.x - b.worldPivot.x || a.index - b.index);
+    const sig = ['front', 'mid', 'floor'].map((g) => groups[g].map((f) => f.index).join('.')).join('|');
+    if (sig === this._groupSig) return false;
+    this._groupSig = sig;
+    L.groups = groups;
+    for (const list of Object.values(groups)) for (const f of list) f.light = null;
+    this.pool.assign([groups.front, groups.floor, groups.mid].map((list) => list.filter((f) => f.spec.light)));
+    this.rigVersion++;
+    return true;
   }
 
   itemList() {
     return [...this.items.values()];
+  }
+
+  /** Сколько приборов висит на ферме, стоит на полу и на колонках. */
+  mountStats() {
+    const out = { truss: 0, floor: 0, speaker: 0, total: 0 };
+    for (const it of this.items.values()) {
+      if (!it.light) continue;
+      out[it.mount]++;
+      out.total++;
+    }
+    return out;
   }
 
   // ---------- Для шоу и интерфейса ----------
@@ -380,19 +618,27 @@ export class World {
       rows.push(['Разрешение', `${Math.round(d.led.width * 256)} × ${Math.round(d.led.height * 256)} px при шаге 3,9 мм`]);
     }
     const ls = p.lights.stats;
-    rows.push(['Головы', `wash: ${ls.wash} · beam: ${ls.beam}${ls.stands ? ` · стоек: ${ls.stands}` : ''}`]);
+    const byType = FIXTURE_TYPES.filter(([k]) => ls[k]).map(([k, n]) => `${n} ${ls[k]}`).join(' · ');
+    rows.push(['Приборы', `${byType || 'нет'}${ls.stands ? ` · стоек: ${ls.stands}` : ''}`]);
+    const m = this.mountStats();
+    if (m.total) rows.push(['Крепления', `на ферме ${m.truss} · на полу ${m.floor} · на колонках ${m.speaker}`]);
     rows.push(['Эффекты', `блайндеры: ${ls.blinders} · стробы: ${ls.strobes}`]);
     const ps = p.pa.stats;
     if (d.sound) {
       const sys = PA_SYSTEMS.find((s) => s[0] === d.sound.system)[1];
-      const main = d.sound.system === 'line' ? `элементов: ${ps.elements}` : `топов: ${ps.tops}`;
+      const main = {
+        line: `элементов: ${ps.elements}`,
+        ground: `элементов: ${ps.compact}`,
+        column: `колонн: ${ps.columns}`,
+      }[d.sound.system] || `топов: ${ps.tops - ps.sidefills * 2}`;
       rows.push(['Звук', `${sys} · ${main} · сабов: ${ps.subs} · фронт-филов: ${ps.fills}`]);
+      if (ps.sidefills) rows.push(['Сайдфилы', `${ps.sidefills}`]);
       rows.push(['FOH', ps.foh ? 'есть' : 'нет']);
     } else rows.push(['Звук', 'нет']);
     rows.push(['Зрителей', `≈ ${p.audience.count.toLocaleString('ru-RU')}`]);
-    const kwLight = ls.wash * 0.35 + ls.beam * 0.28 + ls.blinders * 0.2 + ls.strobes * 0.5;
+    const kwLight = FIXTURE_TYPES.reduce((a, [k]) => a + (ls[k] || 0) * FIXTURE_SPEC[k].kw, 0) + ls.blinders * 0.2 + ls.strobes * 0.5;
     const kwLed = d.led ? d.led.width * d.led.height * 0.25 : 0;
-    const kwSound = (ps.elements + ps.tops) * 0.5 + ps.subs * 1 + ps.fills * 0.15 + (ps.foh ? 1.5 : 0);
+    const kwSound = (ps.elements + ps.tops) * 0.5 + ps.compact * 0.3 + ps.columns * 0.4 + ps.subs * 1 + ps.fills * 0.15 + ps.sidefills * 0.3 + (ps.foh ? 1.5 : 0);
     const total = kwLight + kwLed + kwSound;
     rows.push(['Питание ≈', `${f1(total)} кВт: свет ${f1(kwLight)}, LED ${f1(kwLed)}, звук ${f1(kwSound)}`]);
     return rows;

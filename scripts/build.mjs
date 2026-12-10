@@ -22,6 +22,9 @@ mkdirSync(join(dist, 'src'), { recursive: true });
 const srcFiles = readdirSync(join(root, 'src')).filter((f) => /\.(js|css)$/.test(f));
 for (const f of srcFiles) cpSync(join(root, 'src', f), join(dist, 'src', f));
 
+// 1б. Картинки (логотип и т. п.)
+if (existsSync(join(root, 'assets'))) cpSync(join(root, 'assets'), join(dist, 'assets'), { recursive: true });
+
 // 2. index.html с переписанным importmap
 const html = readFileSync(join(root, 'index.html'), 'utf8');
 const outHtml = html.replaceAll('./node_modules/three/', './vendor/three/');

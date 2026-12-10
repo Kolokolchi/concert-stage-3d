@@ -24,7 +24,10 @@ export function createOverlay({ onPause, onCamera, onExit, onAgain }) {
   );
 
   const root = el('div', { id: 'show-ui', hidden: true },
-    el('div', { class: 'ov-top' }, el('div', { class: 'ov-live' }, el('i', {}), 'LIVE'), title, section),
+    el('div', { class: 'ov-top' },
+      el('div', { class: 'badge kick' }, el('img', { src: 'assets/logo-512.webp', alt: 'Pink Noise' })),
+      el('div', { class: 'ov-col' }, el('div', { class: 'ov-live' }, el('i', {}), 'LIVE'), title, section),
+    ),
     end,
     el('div', { class: 'ov-bar' },
       play,

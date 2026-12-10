@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { M, TEX } from './materials.js';
+import { HAZE_GLSL, HAZE_LAYER, hazeUniforms } from './haze.js';
 
 const DEG = Math.PI / 180;
 const _q = new THREE.Quaternion();
@@ -22,12 +23,14 @@ const beamVertex = /* glsl */ `
   varying vec3 vN;
   varying vec3 vView;
   varying vec3 vWorld;
+  varying vec3 vLight;
   void main() {
     float v = position.y;
     float r = mix(uR0, uR1, v);
     vec3 p = vec3(position.x * r, v * uLength, position.z * r);
     vec4 wp = modelMatrix * vec4(p, 1.0);
     vWorld = wp.xyz;
+    vLight = wp.xyz - (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz; // от линзы — куда летит свет
     vV = v;
     vec3 n = normalize(vec3(position.x, -(uR1 - uR0) / uLength, position.z));
     vN = normalize(mat3(modelMatrix) * n);
@@ -40,25 +43,26 @@ const beamFragment = /* glsl */ `
   uniform vec3 uColor;
   uniform float uIntensity;
   uniform float uHaze;
-  uniform float uTime;
   uniform float uSoft;
   varying float vV;
   varying vec3 vN;
   varying vec3 vView;
   varying vec3 vWorld;
+  varying vec3 vLight;
+  ${HAZE_GLSL}
   void main() {
-    vec3 V = normalize(vView);
+    float dist = length(vView);
+    vec3 V = vView / max(dist, 1e-4);
     // clamp обязателен: pow() от отрицательного числа даёт NaN, а bloom размазывает его на весь кадр
     float v = clamp(vV, 0.0, 1.0);
     float facing = clamp(abs(dot(normalize(vN), V)), 0.0, 1.0);
     float core = pow(facing, uSoft);
     float fall = pow(1.0 - v, 1.35);
     float nearBoost = 1.0 + 1.8 * exp(-v * 22.0);
-    // «живой» дым: медленно плывущие неоднородности
-    vec3 w = vWorld * 0.55;
-    float n = sin(w.x + uTime * 0.35) * sin(w.y * 1.3 - uTime * 0.25) * sin(w.z * 0.9 + uTime * 0.3);
-    n = 0.72 + 0.28 * n;
-    float a = uIntensity * uHaze * core * fall * nearBoost * n;
+    // луч виден настолько, насколько в этом месте плотный дым и насколько свет рассеивается в нашу сторону
+    float dens = hazeDensity(vWorld);
+    float phase = hazePhase(dot(normalize(vLight), V));
+    float a = uIntensity * uHaze * core * fall * nearBoost * dens * phase * hazeSoft() * hazeTransmittance(dist);
     gl_FragColor = vec4(uColor * max(a, 0.0), 1.0);
   }
 `;
@@ -66,10 +70,10 @@ const beamFragment = /* glsl */ `
 function makeBeamMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
+      ...hazeUniforms(), // общие: поле дыма, ветер, глубина кадра — одни объекты на все лучи
       uColor: { value: new THREE.Color(1, 1, 1) },
       uIntensity: { value: 0 },
       uHaze: { value: 0.6 },
-      uTime: { value: 0 },
       uLength: { value: 18 },
       uR0: { value: 0.1 },
       uR1: { value: 2 },
@@ -100,42 +104,174 @@ const G = {
   beamNose: new THREE.CylinderGeometry(0.085, 0.12, 0.1, 24),
   beamLens: new THREE.CircleGeometry(0.075, 24),
   clamp: new THREE.BoxGeometry(0.06, 0.14, 0.08),
+  // Spot (профиль)
+  spotHead: new THREE.CylinderGeometry(0.15, 0.17, 0.5, 28),
+  spotNose: new THREE.CylinderGeometry(0.115, 0.14, 0.09, 28),
+  spotRing: new THREE.TorusGeometry(0.11, 0.012, 8, 28),
+  spotLens: new THREE.CircleGeometry(0.105, 28),
+  // Лазер
+  laserHead: new THREE.BoxGeometry(0.3, 0.3, 0.2),
+  laserVent: new THREE.BoxGeometry(0.24, 0.2, 0.01),
+  laserLens: new THREE.CircleGeometry(0.022, 16),
+  // PAR
+  parFoot: new THREE.BoxGeometry(0.34, 0.024, 0.2),
+  parBracket: new THREE.BoxGeometry(0.34, 0.03, 0.05),
+  parStrap: new THREE.BoxGeometry(0.025, 0.22, 0.05),
+  parCan: new THREE.CylinderGeometry(0.128, 0.11, 0.26, 24),
+  parBack: new THREE.CylinderGeometry(0.09, 0.07, 0.04, 16),
+  parBezel: new THREE.TorusGeometry(0.124, 0.01, 6, 24),
+  parLens: new THREE.CircleGeometry(0.115, 24),
+  // LED-линейка
+  barFoot: new THREE.BoxGeometry(1.12, 0.024, 0.14),
+  barEnd: new THREE.BoxGeometry(0.03, 0.16, 0.07),
+  barBody: new THREE.BoxGeometry(1.02, 0.1, 0.13),
+  barCell: new THREE.CircleGeometry(0.045, 16),
 };
 for (const g of Object.values(G)) g.userData.shared = true;
 beamGeo.userData.shared = true;
 
 /**
- * Моторизованная голова (moving head).
+ * Типы приборов: подвижность (pan/tilt), диапазон зума, сила света (кд в условных единицах сцены),
+ * яркость луча в дыму, мягкость края, размер блика, яркость линзы, потребление (кВт).
+ * light: false — прибор не получает SpotLight из пула (лазер ничего не освещает, только рисует лучи).
+ */
+export const FIXTURE_SPEC = {
+  wash: { name: 'Wash', pan: true, tilt: true, zoom: [8, 45], cd: 1150, beam: 0.32, soft: 2.2, flare: 1.6, lens: 3.5, kw: 0.35, light: true },
+  beam: { name: 'Beam', pan: true, tilt: true, zoom: [1.5, 8], cd: 2600, beam: 0.55, soft: 1.4, flare: 1.1, lens: 6, kw: 0.28, light: true },
+  spot: { name: 'Spot', pan: true, tilt: true, zoom: [7, 32], cd: 1900, beam: 0.42, soft: 1.75, flare: 1.3, lens: 4.5, kw: 0.45, light: true },
+  par: { name: 'PAR', pan: false, tilt: false, zoom: [18, 40], cd: 650, beam: 0.24, soft: 2.6, flare: 1.2, lens: 3, kw: 0.15, light: true },
+  bar: { name: 'Bar', pan: false, tilt: true, zoom: [20, 45], cd: 900, beam: 0.2, soft: 2.4, flare: 0.8, lens: 3, kw: 0.25, light: true },
+  laser: { name: 'Laser', pan: true, tilt: true, zoom: [4, 40], cd: 0, beam: 1.1, soft: 0.8, flare: 0.45, lens: 8, kw: 0.12, light: false },
+};
+
+const PAR_TILT = 24 * DEG; // PAR неподвижен: светит под этим углом от оси, направление задаёт поворот на плане
+const LASER_BEAMS = 7;
+
+/**
+ * Световой прибор. Для wash/beam/spot/laser — моторизованная голова на лире, PAR — банка на скобе,
+ * Bar — LED-линейка с моторизованным наклоном.
  * Локальная система: в «стоячем» положении основание внизу, луч при tilt=0 смотрит вверх (+Y).
- * Подвесной прибор — тот же прибор, перевёрнутый на 180°.
+ * Подвесной прибор — тот же прибор, перевёрнутый на 180° (setHanging).
  */
 export class MovingHead {
   constructor({ type = 'wash', hanging = true, beamLength = 18, index = 0 } = {}) {
-    this.type = type;
-    this.hanging = hanging;
+    this.type = FIXTURE_SPEC[type] ? type : 'wash';
+    this.spec = FIXTURE_SPEC[this.type];
+    this.isBeam = this.type === 'beam';
+    this.isLaser = this.type === 'laser';
+    this.hanging = false;
     this.index = index;
-    this.isBeam = type === 'beam';
 
     this.root = new THREE.Group();
     this.yoke = new THREE.Group();
     this.head = new THREE.Group();
     this.root.add(this.yoke);
     this.yoke.add(this.head);
+    this.clamps = [];
 
-    // Корпус-основание
+    if (this.type === 'par') this._buildPar();
+    else if (this.type === 'bar') this._buildBar();
+    else this._buildMoving();
+
+    // Луч(и) в дыму
+    this.beamLength = this.isLaser ? Math.max(beamLength, 30) : beamLength;
+    this.beamMat = makeBeamMaterial();
+    const u = this.beamMat.uniforms;
+    u.uLength.value = this.beamLength;
+    u.uR0.value = this.isLaser ? 0.004 : this.lensR * 0.9;
+    u.uSoft.value = this.spec.soft;
+    this.beams = [];
+    const addBeam = (parent, x = 0, y = this.lensY + 0.002) => {
+      const b = new THREE.Mesh(beamGeo, this.beamMat);
+      b.position.set(x, y, 0);
+      b.frustumCulled = false;
+      b.renderOrder = 10;
+      b.layers.set(HAZE_LAYER); // рисует HazePass после непрозрачной сцены
+      b.raycast = () => {};
+      b.userData.noBounds = true;
+      parent.add(b);
+      this.beams.push(b);
+      return b;
+    };
+    if (this.isLaser) {
+      this.fan = new THREE.Group();
+      this.fan.position.y = this.lensY + 0.002;
+      this.head.add(this.fan);
+      for (let i = 0; i < LASER_BEAMS; i++) addBeam(this.fan, 0, 0);
+    } else if (this.type === 'bar') {
+      for (const x of [-0.375, -0.125, 0.125, 0.375]) addBeam(this.head, x);
+    } else addBeam(this.head);
+    this.beam = this.beams[0];
+
+    // Блик линзы (виден, когда прибор смотрит в камеру)
+    this.flareMat = new THREE.SpriteMaterial({
+      map: TEX.flare,
+      color: 0xffffff,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      opacity: 0,
+    });
+    this.flare = new THREE.Sprite(this.flareMat);
+    this.flare.position.y = this.lensY + 0.03;
+    const fs = this.spec.flare;
+    this.flare.scale.set(this.type === 'bar' ? fs * 2.2 : fs, fs, 1);
+    this.flare.renderOrder = 11;
+    this.flare.raycast = () => {};
+    this.flare.userData.noBounds = true;
+    this.head.add(this.flare);
+
+    // Настоящий источник света выдаёт пул (LightPool): число SpotLight в сцене постоянно
+    this.light = null;
+    this.lightGain = 1;
+
+    // Состояние (текущее и целевое)
+    this.pan = 0;
+    this.tilt = this.type === 'par' ? PAR_TILT : 0;
+    this.targetPan = 0;
+    this.targetTilt = this.tilt;
+    this.color = new THREE.Color(1, 1, 1);
+    this.targetColor = new THREE.Color(1, 1, 1);
+    this.dimmer = 0;
+    this.targetDimmer = 0;
+    this.zoom = THREE.MathUtils.clamp(this.isBeam ? 5 : 22, this.spec.zoom[0], this.spec.zoom[1]);
+    this.targetZoom = this.zoom;
+    this.motorSpeed = 7;
+    this.maxCandela = this.spec.cd;
+
+    this._invQ = new THREE.Quaternion();
+    this._pivot = new THREE.Vector3();
+    this._dir = new THREE.Vector3();
+    this._tmp = new THREE.Vector3();
+
+    this.setHanging(hanging);
+  }
+
+  /** Подвес на ферме (перевёрнут, со струбцинами) или на полу/опоре. */
+  setHanging(h) {
+    this.hanging = !!h;
+    this.root.rotation.x = this.hanging ? Math.PI : 0;
+    for (const c of this.clamps) c.visible = this.hanging;
+  }
+
+  _clamp(x, y = -0.06) {
+    const c = new THREE.Mesh(G.clamp, M.darkSteel);
+    c.position.set(x, y, 0);
+    c.userData.noBounds = true;
+    this.root.add(c);
+    this.clamps.push(c);
+  }
+
+  /** Голова на лире: wash, beam, spot, laser. */
+  _buildMoving() {
+    const t = this.type;
     const base = new THREE.Mesh(G.base, M.plastic);
     base.position.y = 0.08;
     this.root.add(base);
-    const display = new THREE.Mesh(G.display, new THREE.MeshBasicMaterial({ color: 0x2a6bff }));
+    const display = new THREE.Mesh(G.display, new THREE.MeshBasicMaterial({ color: t === 'laser' ? 0x2aff7a : 0x2a6bff }));
     display.position.set(0, 0.08, 0.171);
     this.root.add(display);
-    if (hanging) {
-      for (const x of [-0.12, 0.12]) {
-        const clamp = new THREE.Mesh(G.clamp, M.darkSteel);
-        clamp.position.set(x, -0.06, 0);
-        this.root.add(clamp);
-      }
-    }
+    for (const x of [-0.12, 0.12]) this._clamp(x);
 
     // Лира (pan)
     const tt = new THREE.Mesh(G.turntable, M.plastic);
@@ -160,95 +296,107 @@ export class MovingHead {
       this.head.add(hub);
     }
 
-    let lensY;
-    let lensR;
-    if (this.isBeam) {
-      const body = new THREE.Mesh(G.beamHead, M.plastic);
-      this.head.add(body);
+    const lens = (geo, y, r, map) => {
+      this.lensMat = new THREE.MeshBasicMaterial({ color: 0x000000, map: map || null });
+      const m = new THREE.Mesh(geo, this.lensMat);
+      m.rotation.x = -Math.PI / 2;
+      m.position.y = y;
+      this.head.add(m);
+      this.lensY = y;
+      this.lensR = r;
+    };
+
+    if (t === 'beam') {
+      this.head.add(new THREE.Mesh(G.beamHead, M.plastic));
       const nose = new THREE.Mesh(G.beamNose, M.plastic);
       nose.position.y = 0.26;
       this.head.add(nose);
-      lensY = 0.312;
-      lensR = 0.075;
-      this.lensMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
-      const lens = new THREE.Mesh(G.beamLens, this.lensMat);
-      lens.rotation.x = -Math.PI / 2;
-      lens.position.y = lensY;
-      this.head.add(lens);
+      lens(G.beamLens, 0.312, 0.075);
+    } else if (t === 'spot') {
+      // профильный прибор: длинный корпус, объектив с гобо-колесом
+      this.head.add(new THREE.Mesh(G.spotHead, M.plastic));
+      const nose = new THREE.Mesh(G.spotNose, M.plastic);
+      nose.position.y = 0.29;
+      this.head.add(nose);
+      const ring = new THREE.Mesh(G.spotRing, M.darkSteel);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.333;
+      this.head.add(ring);
+      lens(G.spotLens, 0.335, 0.105, TEX.lens);
+    } else if (t === 'laser') {
+      // лазерный сканер: плоский корпус с узкой апертурой
+      this.head.add(new THREE.Mesh(G.laserHead, M.plastic));
+      const vent = new THREE.Mesh(G.laserVent, M.darkSteel);
+      vent.position.set(0, -0.02, -0.096);
+      this.head.add(vent);
+      lens(G.laserLens, 0.151, 0.02);
     } else {
-      const body = new THREE.Mesh(G.washHead, M.plastic);
-      this.head.add(body);
+      this.head.add(new THREE.Mesh(G.washHead, M.plastic));
       const bezel = new THREE.Mesh(G.washBezel, M.darkSteel);
       bezel.rotation.x = Math.PI / 2;
       bezel.position.y = 0.18;
       this.head.add(bezel);
-      lensY = 0.182;
-      lensR = 0.17;
-      this.lensMat = new THREE.MeshBasicMaterial({ color: 0x000000, map: TEX.lens });
-      const lens = new THREE.Mesh(G.washLens, this.lensMat);
-      lens.rotation.x = -Math.PI / 2;
-      lens.position.y = lensY;
-      this.head.add(lens);
+      lens(G.washLens, 0.182, 0.17, TEX.lens);
     }
-    this.lensY = lensY;
-    this.lensR = lensR;
+  }
 
-    // Луч в дыму
-    this.beamLength = beamLength;
-    this.beamMat = makeBeamMaterial();
-    this.beamMat.uniforms.uLength.value = beamLength;
-    this.beamMat.uniforms.uR0.value = lensR * 0.9;
-    this.beamMat.uniforms.uSoft.value = this.isBeam ? 1.4 : 2.2;
-    this.beam = new THREE.Mesh(beamGeo, this.beamMat);
-    this.beam.position.y = lensY + 0.002;
-    this.beam.frustumCulled = false;
-    this.beam.renderOrder = 10;
-    this.beam.raycast = () => {};
-    this.beam.userData.noBounds = true;
-    this.head.add(this.beam);
+  /** LED PAR: банка на U-скобе, без моторов. */
+  _buildPar() {
+    const foot = new THREE.Mesh(G.parFoot, M.darkSteel);
+    foot.position.y = 0.012;
+    this.root.add(foot);
+    this._clamp(0, -0.06);
+    const bottom = new THREE.Mesh(G.parBracket, M.darkSteel);
+    bottom.position.y = 0.04;
+    this.yoke.add(bottom);
+    for (const sx of [-1, 1]) {
+      const strap = new THREE.Mesh(G.parStrap, M.darkSteel);
+      strap.position.set(sx * 0.155, 0.15, 0);
+      this.yoke.add(strap);
+    }
+    this.pivotY = 0.22;
+    this.head.position.y = this.pivotY;
+    const can = new THREE.Mesh(G.parCan, M.plastic);
+    this.head.add(can);
+    const back = new THREE.Mesh(G.parBack, M.darkSteel);
+    back.position.y = -0.14;
+    this.head.add(back);
+    const bezel = new THREE.Mesh(G.parBezel, M.darkSteel);
+    bezel.rotation.x = Math.PI / 2;
+    bezel.position.y = 0.13;
+    this.head.add(bezel);
+    this.lensMat = new THREE.MeshBasicMaterial({ color: 0x000000, map: TEX.lens });
+    const lens = new THREE.Mesh(G.parLens, this.lensMat);
+    lens.rotation.x = -Math.PI / 2;
+    lens.position.y = 0.132;
+    this.head.add(lens);
+    this.lensY = 0.132;
+    this.lensR = 0.115;
+  }
 
-    // Блик линзы (виден, когда прибор смотрит в камеру)
-    this.flareMat = new THREE.SpriteMaterial({
-      map: TEX.flare,
-      color: 0xffffff,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      opacity: 0,
-    });
-    this.flare = new THREE.Sprite(this.flareMat);
-    this.flare.position.y = lensY + 0.03;
-    const fs = this.isBeam ? 1.1 : 1.6;
-    this.flare.scale.set(fs, fs, 1);
-    this.flare.renderOrder = 11;
-    this.flare.raycast = () => {};
-    this.flare.userData.noBounds = true;
-    this.head.add(this.flare);
-
-    // Настоящий источник света выдаёт пул (LightPool): число SpotLight в сцене постоянно
-    this.light = null;
-    this.lightGain = 1;
-
-    if (hanging) this.root.rotation.x = Math.PI;
-
-    // Состояние (текущее и целевое)
-    this.pan = 0;
-    this.tilt = 0;
-    this.targetPan = 0;
-    this.targetTilt = 0;
-    this.color = new THREE.Color(1, 1, 1);
-    this.targetColor = new THREE.Color(1, 1, 1);
-    this.dimmer = 0;
-    this.targetDimmer = 0;
-    this.zoom = this.isBeam ? 5 : 22;
-    this.targetZoom = this.zoom;
-    this.motorSpeed = 7;
-    this.maxCandela = this.isBeam ? 2600 : 1150;
-
-    this._invQ = new THREE.Quaternion();
-    this._pivot = new THREE.Vector3();
-    this._dir = new THREE.Vector3();
-    this._tmp = new THREE.Vector3();
+  /** LED-линейка: 8 ячеек, моторизованный наклон, без поворота. */
+  _buildBar() {
+    const foot = new THREE.Mesh(G.barFoot, M.darkSteel);
+    foot.position.y = 0.012;
+    this.root.add(foot);
+    for (const x of [-0.32, 0.32]) this._clamp(x);
+    for (const sx of [-1, 1]) {
+      const end = new THREE.Mesh(G.barEnd, M.darkSteel);
+      end.position.set(sx * 0.53, 0.09, 0);
+      this.yoke.add(end);
+    }
+    this.pivotY = 0.13;
+    this.head.position.y = this.pivotY;
+    this.head.add(new THREE.Mesh(G.barBody, M.plastic));
+    this.lensMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+    for (let i = 0; i < 8; i++) {
+      const cell = new THREE.Mesh(G.barCell, this.lensMat);
+      cell.rotation.x = -Math.PI / 2;
+      cell.position.set(-0.4375 + i * 0.125, 0.0505, 0);
+      this.head.add(cell);
+    }
+    this.lensY = 0.051;
+    this.lensR = 0.05;
   }
 
   /** Вызвать после установки позиции root и добавления в сцену. */
@@ -264,7 +412,15 @@ export class MovingHead {
 
   /** Направить луч по мировому направлению. */
   aimDirection(dir) {
+    const s = this.spec;
+    if (!s.pan && !s.tilt) return; // PAR светит туда, куда его повернули на плане
     const d = this._tmp.copy(dir).normalize().applyQuaternion(this._invQ);
+    if (!s.pan) {
+      // линейка наклоняется только вокруг своей длинной оси
+      this.targetPan = 0;
+      this.targetTilt = THREE.MathUtils.clamp(Math.atan2(d.z, d.y), -110 * DEG, 110 * DEG);
+      return;
+    }
     const tilt = Math.acos(THREE.MathUtils.clamp(d.y, -1, 1));
     // Мягкое ограничение наклона ~±135°
     this.targetTilt = Math.min(tilt, 135 * DEG);
@@ -285,6 +441,7 @@ export class MovingHead {
   }
 
   update(dt, time, haze, camera) {
+    const s = this.spec;
     // Моторы pan/tilt
     const k = 1 - Math.exp(-dt * this.motorSpeed);
     let dp = this.targetPan - this.pan;
@@ -294,27 +451,44 @@ export class MovingHead {
     this.yoke.rotation.y = this.pan;
     this.head.rotation.x = this.tilt;
 
-    // Цвет, диммер, зум
+    // Цвет, диммер, зум (зум ограничен оптикой прибора)
     const kc = 1 - Math.exp(-dt * 14);
     this.color.lerp(this.targetColor, kc);
     const kd = this.snap ? 1 : 1 - Math.exp(-dt * 40);
     this.dimmer += (this.targetDimmer - this.dimmer) * kd;
-    this.zoom += (this.targetZoom - this.zoom) * (1 - Math.exp(-dt * 5));
+    const zt = THREE.MathUtils.clamp(this.targetZoom, s.zoom[0], s.zoom[1]);
+    this.zoom += (zt - this.zoom) * (1 - Math.exp(-dt * 5));
 
     const dim = Math.max(0, this.dimmer);
-    const half = (this.zoom * DEG) / 2;
-    const r1 = this.lensR + Math.tan(half) * this.beamLength;
     const u = this.beamMat.uniforms;
-    u.uR1.value = r1;
     u.uColor.value.copy(this.color);
-    // узкий луч концентрирует энергию — визуально плотнее
-    const focus = THREE.MathUtils.clamp(Math.pow(18 / this.zoom, 0.55), 0.7, 3.2);
-    u.uIntensity.value = dim * (this.isBeam ? 0.55 : 0.32) * focus;
     u.uHaze.value = haze;
-    u.uTime.value = time;
-    this.beam.visible = FX.beams && dim > 0.002 && haze > 0.001;
+    const show = FX.beams && dim > 0.002 && haze > 0.001;
+    let half;
+    let focus;
+    if (this.isLaser) {
+      // веер тонких лучей: ширина — от «зума», лёгкое дрожание сканера
+      half = 0.6 * DEG;
+      focus = 1;
+      u.uR1.value = 0.004 + Math.tan(half) * this.beamLength;
+      const fan = (6 + this.zoom * 1.6) * DEG;
+      this.beams.forEach((b, i) => {
+        const r = LASER_BEAMS > 1 ? i / (LASER_BEAMS - 1) - 0.5 : 0;
+        b.rotation.z = r * fan + Math.sin(time * 2.1 + i * 1.7) * 1.2 * DEG;
+        b.visible = show;
+      });
+      u.uIntensity.value = dim * s.beam * 0.72;
+    } else {
+      half = (this.zoom * DEG) / 2;
+      u.uR1.value = this.lensR + Math.tan(half) * this.beamLength;
+      // узкий луч концентрирует энергию — визуально плотнее
+      focus = THREE.MathUtils.clamp(Math.pow(18 / this.zoom, 0.55), 0.7, 3.2);
+      // 0.72 — прежняя средняя яркость «синусного» дыма: плотность в haze.js в среднем 1, калибровка та же
+      u.uIntensity.value = dim * s.beam * focus * 0.72;
+      for (const b of this.beams) b.visible = show;
+    }
 
-    this.lensMat.color.copy(this.color).multiplyScalar(dim * (this.isBeam ? 6 : 3.5));
+    this.lensMat.color.copy(this.color).multiplyScalar(dim * s.lens);
 
     if (camera || this.light) this._dir.set(0, 1, 0).applyQuaternion(this.head.getWorldQuaternion(_q));
 
@@ -421,7 +595,7 @@ export class LightPool {
     const bind = (fx, l, gain) => {
       fx.light = l;
       fx.lightGain = gain;
-      l.penumbra = fx.isBeam ? 0.25 : 0.55;
+      l.penumbra = fx.isBeam ? 0.25 : fx.type === 'spot' ? 0.18 : 0.55;
     };
     if (F <= P) {
       all.forEach((fx, i) => bind(fx, this.lights[i], 1));

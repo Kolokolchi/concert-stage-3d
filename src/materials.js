@@ -181,6 +181,10 @@ export function initTextures() {
   TEX.kick = makeKickHeadTexture();
   TEX.lens = makeLensTexture(7);
   TEX.flare = makeFlareTexture();
+  // Логотип для LED-экрана (грузится асинхронно; до загрузки текстура чёрная)
+  TEX.logo = new THREE.TextureLoader().load('assets/logo-512.webp');
+  TEX.logo.colorSpace = THREE.SRGBColorSpace;
+  TEX.logo.anisotropy = 4;
 
   M.skirt.map = TEX.skirt;
   M.skirt.needsUpdate = true;

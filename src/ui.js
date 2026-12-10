@@ -213,7 +213,7 @@ export function buildConsole(container, { show, led, camera, env, toast, groupsI
 
       el('div', { class: 'sub' }, 'Луч'),
       slider('Зум', 2, 45, 0.5, () => G().zoom, (v) => setGroup('zoom', v), (v) => `${v}°`),
-      el('div', { class: 'note' }, 'Поворот 0° — в зал, 180° — на сцену. Наклон −90° — вниз, +90° — вверх.'),
+      el('div', { class: 'note' }, 'Поворот 0° — в зал, 180° — на сцену. Наклон −90° — вниз, +90° — вверх. У группы «Пол» 0° / 0° — прямо на сцену, где бы прибор ни стоял.'),
     ),
   );
 
@@ -238,6 +238,8 @@ export function buildConsole(container, { show, led, camera, env, toast, groupsI
     section(
       'Атмосфера',
       slider('Дым (haze)', 0, 1, 0.01, () => show.state.haze, (v) => { show.state.haze = v; }, (v) => `${Math.round(v * 100)}%`),
+      slider('Клубы', 0, 1, 0.01, () => env.clumps, (v) => { env.clumps = v; }, (v) => (v < 0.2 ? 'ровно' : `${Math.round(v * 100)}%`)),
+      slider('Ветер', 0, 2, 0.05, () => env.wind, (v) => { env.wind = v; }, (v) => `${v.toFixed(2)} м/с`),
       slider('Свечение', 0, 2, 0.01, () => env.bloom, (v) => { env.bloom = v; }, (v) => v.toFixed(2)),
       slider('Дежурный свет', 0, 1, 0.01, () => env.house, (v) => { env.house = v; }, (v) => `${Math.round(v * 100)}%`),
       el('div', { class: 'grid g2' },

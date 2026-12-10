@@ -329,6 +329,9 @@ function wedge() {
   return g;
 }
 
+/** Монитор — тоже колонка: на верхнюю площадку можно поставить прибор (он поедет вместе с монитором). */
+const WEDGE = { speaker: true, supports: [{ x: 0, z: -0.1, w: 0.62, d: 0.2, h: 0.37 }] };
+
 // ---------- Подиумы, DJ, трибуна ----------
 
 function riser(w, d, h) {
@@ -494,11 +497,11 @@ export function buildBackline(type, S, riserOn) {
     add('mic-4', 'Микрофон клавишника', micStand(), kx + 0.5, kz + 0.75, 208);
     const wz = f - clamp(D * 0.1, 0.6, 1.15);
     const wz2 = f - clamp(D * 0.15, 0.8, 1.8);
-    add('wedge-1', 'Монитор', wedge(), -0.45, wz, 6);
-    add('wedge-2', 'Монитор', wedge(), 0.45, wz, -6);
-    add('wedge-3', 'Монитор', wedge(), -bx, wz2, 12);
-    add('wedge-4', 'Монитор', wedge(), bx, wz2, -12);
-    add('wedge-5', 'Монитор', wedge(), kx + 0.3, Math.min(kz + 1.9, f - 0.5), 30);
+    add('wedge-1', 'Монитор', wedge(), -0.45, wz, 6, WEDGE);
+    add('wedge-2', 'Монитор', wedge(), 0.45, wz, -6, WEDGE);
+    add('wedge-3', 'Монитор', wedge(), -bx, wz2, 12, WEDGE);
+    add('wedge-4', 'Монитор', wedge(), bx, wz2, -12, WEDGE);
+    add('wedge-5', 'Монитор', wedge(), kx + 0.3, Math.min(kz + 1.9, f - 0.5), 30, WEDGE);
   } else if (type === 'dj') {
     add('mic-1', 'Микрофон MC', micStand(), clamp(hw * 0.45, 1.6, 4), f - clamp(D * 0.2, 0.9, 2), 175);
   } else if (type === 'acoustic') {
@@ -518,7 +521,7 @@ export function buildBackline(type, S, riserOn) {
     add('gtr-l', 'Гитара на стойке', guitarOnStand(0x8a5a2b), -sp - 0.9, pz - 0.6, 15);
     add('gtr-r', 'Гитара на стойке', guitarOnStand(0x5a3418), sp + 0.9, pz - 0.6, -15);
     const wz = Math.min(pz + 1.4, f - 0.5);
-    [-sp, 0, sp].forEach((x, i) => add(`wedge-${i + 1}`, 'Монитор', wedge(), x, wz, 0));
+    [-sp, 0, sp].forEach((x, i) => add(`wedge-${i + 1}`, 'Монитор', wedge(), x, wz, 0, WEDGE));
   } else if (type === 'talk') {
     add('lectern', 'Трибуна', lectern(accentMat), clamp(hw * 0.45, 1.4, 4), f - clamp(D * 0.28, 1.2, 2.6), -12);
     add('lounge', 'Кресла', lounge(), -clamp(hw * 0.35, 1.4, 3.5), b + D * 0.5, 8);

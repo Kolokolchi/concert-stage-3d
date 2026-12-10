@@ -128,7 +128,7 @@ export class Planner {
   /** После пересборки мира: обновить сетку, выбор и скрытые объекты. */
   refresh(venueChanged = false) {
     const d = this.world.d;
-    const key = JSON.stringify([d.venue.type, d.venue.z0]);
+    const key = JSON.stringify([d.venue.type, d.venue.z0, d.truss]);
     if (key !== this._gridKey) {
       this._gridKey = key;
       this._buildGrid();
@@ -174,6 +174,26 @@ export class Planner {
     );
     outline.computeLineDistances();
     this.helpers.add(outline);
+    // пояса фермы — куда можно повесить прибор (на плане сама ферма скрыта)
+    const chords = this.world.trussChords();
+    if (chords.length) {
+      const seg = [];
+      for (const c of chords) {
+        const ex = c.x1 === c.x0 ? 0 : 0.4;
+        const ez = c.z1 === c.z0 ? 0 : 0.4;
+        for (const off of [-0.2, 0.2]) {
+          const ox = c.x1 === c.x0 ? off : 0;
+          const oz = c.z1 === c.z0 ? off : 0;
+          seg.push(new THREE.Vector3(c.x0 - ex + ox, 0.06, c.z0 - ez + oz), new THREE.Vector3(c.x1 + ex + ox, 0.06, c.z1 + ez + oz));
+        }
+      }
+      const truss = new THREE.LineSegments(
+        new THREE.BufferGeometry().setFromPoints(seg),
+        new THREE.LineDashedMaterial({ color: 0xff8c1a, dashSize: 0.35, gapSize: 0.2, transparent: true, opacity: 0.75, toneMapped: false, fog: false }),
+      );
+      truss.computeLineDistances();
+      this.helpers.add(truss);
+    }
   }
 
   /** Вписать в кадр сцену и ближнюю часть зала. */
@@ -236,6 +256,15 @@ export class Planner {
     if (!it) return;
     this.world.moveItem(it.id, it.x + dx, it.z + dz, it.rot);
     this._afterMove(true);
+  }
+
+  /** Крепление выбранного прибора: 'floor' | 'speaker' | 'truss'. Возвращает текст ошибки или null. */
+  setMountSelected(m) {
+    const it = this.selected;
+    if (!it) return null;
+    const err = this.world.setMount(it.id, m);
+    if (!err) this._afterMove(true);
+    return err;
   }
 
   resetSelected() {
@@ -330,7 +359,7 @@ export class Planner {
           x = round(x, this.snap);
           z = round(z, this.snap);
         }
-        this.world.moveItem(D.it.id, x, z, D.it.rot);
+        this.world.moveItem(D.it.id, x, z, D.it.rot, true);
         this._afterMove(false);
         return;
       }
@@ -426,7 +455,8 @@ export class Planner {
         const x = (this._v.x * 0.5 + 0.5) * w;
         const y = (-this._v.y * 0.5 + 0.5) * h;
         const f = (v) => (Math.round(v * 10) / 10).toFixed(1).replace('.', ',').replace('-', '−');
-        this.label.innerHTML = `<b></b><span>x ${f(it.x)} · z ${f(it.z)} · ${Math.round(it.rot)}°</span>`;
+        const where = it.light ? { truss: ' · на ферме', speaker: ' · на колонке', floor: ' · на полу' }[it.mount] || '' : '';
+        this.label.innerHTML = `<b></b><span>x ${f(it.x)} · z ${f(it.z)} · ${Math.round(it.rot)}°${where}</span>`;
         this.label.firstChild.textContent = it.label;
         this.label.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -130%)`;
         this.label.hidden = this._v.z > 1;

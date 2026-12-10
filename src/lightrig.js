@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MovingHead, Blinder, Strobe, buildTBar } from './fixtures.js';
+import { MovingHead, Blinder, Strobe, buildTBar, FIXTURE_SPEC } from './fixtures.js';
 import { clamp } from './util.js';
 
 /** n позиций по оси с шагом не больше spacing и в пределах ±half. */
@@ -11,10 +11,12 @@ export function spread(n, spacing, half) {
 }
 
 /**
- * Световая часть: головы на ферме (фронт, середина) или на Т-стойках, головы на полу сцены,
- * блайндеры и стробы. Всё, что висит на ферме, — в overhead (скрывается на плане).
+ * Световая часть. Каждая голова фронта, середины, пола и добавленные из каталога — отдельный объект плана
+ * с креплением: на ферме (висит на поясе) или на полу/опоре (сцена, подиум, верх колонки).
+ * Без фермы фронт стоит на двух Т-стойках (стойка — один объект вместе с приборами).
+ * Блайндеры и стробы на ферме — в overhead (скрываются на плане).
  */
-export function buildLightRig(d) {
+export function buildLightRig(d, cfg) {
   const group = new THREE.Group();
   group.name = 'lights';
   const overhead = new THREE.Group();
@@ -22,24 +24,41 @@ export function buildLightRig(d) {
   group.add(overhead);
   const groups = { front: [], mid: [], floor: [] };
   const items = [];
+  const standFixtures = [];
   const t = d.truss;
   const L = d.lights;
   const S = d.stage;
+  const over = cfg?.fx || {};
   let index = 0;
-  const make = (type, hanging, beamLength) => new MovingHead({ type, hanging, beamLength, index: index++ });
+  const beamLength = t ? clamp(t.height * 2.2, 14, 26) : 22;
+  const make = (type, hanging, len = beamLength) => new MovingHead({ type, hanging, beamLength: len, index: index++ });
+  const typeName = (type) => FIXTURE_SPEC[type]?.name || type;
+
+  /** Прибор — отдельный объект плана: обёртка (позиция и поворот) + сам прибор внутри. */
+  const addLight = (id, label, type, home, mountHome, homeRot = 0) => {
+    const ty = over[id]?.t || type;
+    const fx = make(ty, mountHome === 'truss');
+    const wrap = new THREE.Group();
+    wrap.name = id;
+    wrap.add(fx.root);
+    items.push({
+      id,
+      label: `${label} · ${typeName(ty)}`,
+      cat: 'Свет',
+      object: wrap,
+      surface: 'stage',
+      home,
+      homeRot,
+      fixtures: [fx],
+      light: { home: mountHome, type: ty },
+    });
+    return fx;
+  };
 
   // ---- Фронт: на передней ферме или на двух Т-стойках
-  let frontXs = [];
   if (L.front.n > 0) {
     if (t) {
-      frontXs = spread(L.front.n, 2.0, t.halfX - 0.7);
-      const len = clamp(t.height * 1.8, 10, 24);
-      for (const x of frontXs) {
-        const fx = make(L.front.type, true, len);
-        fx.root.position.set(x, t.bottom - 0.03, t.halfZ);
-        overhead.add(fx.root);
-        groups.front.push(fx);
-      }
+      spread(L.front.n, 2.0, t.halfX - 0.7).forEach((x, i) => addLight(`front-${i + 1}`, `Фронт ${i + 1}`, L.front.type, [x, t.halfZ], 'truss'));
     } else {
       const nL = Math.ceil(L.front.n / 2);
       for (const [side, n] of [[-1, nL], [1, L.front.n - nL]]) {
@@ -51,8 +70,8 @@ export function buildLightRig(d) {
           const fx = make(L.front.type, false, 16);
           fx.root.position.set(x, 3.04, 0);
           stand.add(fx.root);
-          groups.front.push(fx);
           own.push(fx);
+          standFixtures.push(fx);
         }
         items.push({
           id: side < 0 ? 'stand-l' : 'stand-r',
@@ -70,30 +89,25 @@ export function buildLightRig(d) {
 
   // ---- Середина: только при крыше
   if (L.mid.n > 0 && t?.roof) {
-    for (const x of spread(L.mid.n, 2.0, t.halfX - 0.7)) {
-      const fx = make(L.mid.type, true, clamp(t.height * 2.4, 12, 26));
-      fx.root.position.set(x, t.bottom - 0.03, t.midZ);
-      overhead.add(fx.root);
-      groups.mid.push(fx);
-    }
+    spread(L.mid.n, 2.0, t.halfX - 0.7).forEach((x, i) => addLight(`mid-${i + 1}`, `Середина ${i + 1}`, L.mid.type, [x, t.midZ], 'truss'));
   }
 
-  // ---- Пол сцены: каждую голову можно передвинуть на плане
-  spread(L.floor.n, 2.2, S.hw - 0.6).forEach((x, i) => {
-    const fx = make(L.floor.type, false, 26);
-    group.add(fx.root);
-    groups.floor.push(fx);
-    items.push({
-      id: `floor-${i + 1}`,
-      label: `Голова на полу ${i + 1}`,
-      cat: 'Свет',
-      object: fx.root,
-      surface: 'stage',
-      home: [x, S.back + 0.45],
-      homeRot: 0,
-      fixtures: [fx],
+  // ---- Пол сцены
+  spread(L.floor.n, 2.2, S.hw - 0.6).forEach((x, i) => addLight(`floor-${i + 1}`, `Пол ${i + 1}`, L.floor.type, [x, S.back + 0.45], 'floor'));
+
+  // ---- Добавленные на плане из каталога: по умолчанию — ряд у края сцены
+  if (cfg?.lights?.on !== false) {
+    (cfg?.extra || []).forEach((e, i) => {
+      const row = Math.floor(i / 8);
+      const col = i % 8;
+      const x = (col - 3.5) * Math.min(1.2, (S.W - 1) / 8);
+      addLight(e.id, `Прибор ${e.id.slice(2)}`, e.t, [x, Math.max(S.back + 0.5, S.front - 1.1 - row * 0.9)], 'floor');
     });
-  });
+  }
+
+  for (const it of items) if (it.light) groups.floor.push(it.fixtures[0]); // точные группы — в World._regroup
+  for (const fx of standFixtures) groups.front.push(fx);
+  const frontXs = t ? spread(L.front.n, 2.0, t.halfX - 0.7) : [];
 
   // ---- Блайндеры: на ферме между приборами фронта или на краю сцены
   const blinders = [];
@@ -158,14 +172,14 @@ export function buildLightRig(d) {
     ? blinders.reduce((acc, b) => acc.add(b.root.position), new THREE.Vector3()).multiplyScalar(1 / blinders.length)
     : null;
 
-  const all = [...groups.front, ...groups.mid, ...groups.floor];
+  const all = [...standFixtures, ...items.filter((i) => i.light).map((i) => i.fixtures[0])];
   const stats = {
-    wash: all.filter((f) => !f.isBeam).length,
-    beam: all.filter((f) => f.isBeam).length,
     blinders: blinders.length,
     strobes: strobes.length,
     stands: items.filter((i) => i.id.startsWith('stand')).length,
+    total: all.length,
   };
+  for (const k of Object.keys(FIXTURE_SPEC)) stats[k] = all.filter((f) => f.type === k).length;
 
-  return { group, overhead: [overhead], groups, blinders, strobes, items, blinderAt, strobeAt, stats };
+  return { group, overhead: [overhead], groups, standFixtures, blinders, strobes, items, blinderAt, strobeAt, stats };
 }

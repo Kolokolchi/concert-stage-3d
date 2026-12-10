@@ -55,12 +55,32 @@ export const PA_SYSTEMS = [
   ['none', 'Без звука', ''],
   ['stack', 'Стек', 'Колонки на сабах'],
   ['line', 'Line array', 'Подвесные массивы'],
+  ['ground', 'Граунд-стек', 'Компактный массив на сабах'],
+  ['column', 'Колонны', 'Узкие колонны на сабах'],
+  ['tripod', 'На стойках', 'Колонки на треногах'],
 ];
 
+/** Системы, где «элементов в массиве» имеет смысл, и их предел. */
+export const ARRAY_SYSTEMS = { line: 16, ground: 8 };
+
 export const FIXTURE_TYPES = [
-  ['wash', 'Wash'],
-  ['beam', 'Beam'],
+  ['wash', 'Wash', 'Заливка'],
+  ['beam', 'Beam', 'Узкий луч'],
+  ['spot', 'Spot', 'Профиль'],
+  ['par', 'PAR', 'LED-прожектор'],
+  ['bar', 'Bar', 'LED-линейка'],
+  ['laser', 'Laser', 'Лазер'],
 ];
+
+/** Крепление прибора: на пол/опору (сцена, подиум, колонка — что окажется под ним) или на ферму. */
+export const MOUNTS = [
+  ['floor', 'Пол'],
+  ['speaker', 'На колонку'],
+  ['truss', 'Ферма'],
+];
+
+const ID_RE = /^[a-z0-9-]{1,24}$/;
+export const MAX_EXTRA = 24;
 
 export const DEFAULT_CONFIG = {
   v: 1,
@@ -82,8 +102,10 @@ export const DEFAULT_CONFIG = {
     blinders: 2,
     strobes: 4,
   },
-  sound: { system: 'line', boxes: 12, subs: 3, frontSubs: 6, fills: true, foh: true },
+  sound: { system: 'line', boxes: 12, subs: 3, frontSubs: 6, fills: true, foh: true, sidefills: false },
   layout: {},
+  fx: {}, // id прибора → { t: тип, m: крепление } — правки отдельных приборов на плане
+  extra: [], // приборы, добавленные на плане из каталога: { id: 'x-1', t: 'spot' }
   show: { title: 'LIVE', camera: 'auto', volume: 0.8 },
 };
 
@@ -107,10 +129,39 @@ function lightGroup(raw, def) {
   return { n: num(r.n, 0, 16, def.n, 1), type: pick(r.type, FIXTURE_TYPES, def.type) };
 }
 
+function fxMap(raw) {
+  const out = {};
+  let n = 0;
+  for (const [id, v] of Object.entries(obj(raw))) {
+    if (!ID_RE.test(id) || n >= 96) continue;
+    const r = obj(v);
+    const e = {};
+    if (FIXTURE_TYPES.some((t) => t[0] === r.t)) e.t = r.t;
+    if (r.m === 'floor' || r.m === 'truss') e.m = r.m;
+    if (Object.keys(e).length) {
+      out[id] = e;
+      n++;
+    }
+  }
+  return out;
+}
+
+function extraList(raw) {
+  const out = [];
+  const seen = new Set();
+  for (const v of Array.isArray(raw) ? raw : []) {
+    const r = obj(v);
+    if (out.length >= MAX_EXTRA || typeof r.id !== 'string' || !/^x-\d{1,3}$/.test(r.id) || seen.has(r.id)) continue;
+    seen.add(r.id);
+    out.push({ id: r.id, t: pick(r.t, FIXTURE_TYPES, 'wash') });
+  }
+  return out;
+}
+
 function layoutMap(raw) {
   const out = {};
   for (const [id, v] of Object.entries(obj(raw))) {
-    if (!/^[a-z0-9-]{1,24}$/.test(id) || !Array.isArray(v) || v.length !== 3) continue;
+    if (!ID_RE.test(id) || !Array.isArray(v) || v.length !== 3) continue;
     const [x, z, r] = v.map(Number);
     if (![x, z, r].every(Number.isFinite)) continue;
     out[id] = [num(x, -150, 150, 0), num(z, -150, 150, 0), num(r, -360, 360, 0, 1)];
@@ -171,8 +222,11 @@ export function normalizeConfig(raw) {
       frontSubs: num(rso.frontSubs, 0, 10, D.sound.frontSubs, 1),
       fills: bool(rso.fills, D.sound.fills),
       foh: bool(rso.foh, D.sound.foh),
+      sidefills: bool(rso.sidefills, D.sound.sidefills),
     },
     layout: layoutMap(r.layout),
+    fx: fxMap(r.fx),
+    extra: extraList(r.extra),
     show: {
       title: String(rsh.title ?? D.show.title).replace(/[\u0000-\u001f]/g, '').slice(0, 40),
       camera: pick(rsh.camera, [['auto'], ['free']], D.show.camera),

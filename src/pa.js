@@ -97,6 +97,11 @@ export function buildSub() {
   return g;
 }
 
+export const SUB_H = 0.58;
+
+/** Опорная площадка для расстановки: прямоугольник w × d (локальные координаты объекта) на высоте h. */
+const sup = (x, z, w, d, h) => ({ x, z, w, d, h });
+
 function subStack(n) {
   const g = new THREE.Group();
   for (let i = 0; i < n; i++) {
@@ -133,6 +138,91 @@ function buildPointSource() {
   horn.position.set(0, 0.78, 0.277);
   g.add(horn);
   return g;
+}
+
+/** Компактный массив для граунд-стека: элементы 0,65 от полноразмерных, с подъёмом кверху. */
+function buildGroundArray(count) {
+  const k = 0.65;
+  const g = new THREE.Group();
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.05, 0.45), M.darkSteel);
+  frame.position.y = 0.025;
+  g.add(frame);
+  const arr = new THREE.Group();
+  arr.scale.setScalar(k);
+  arr.position.set(0, 0.05, 0.18);
+  g.add(arr);
+  for (let i = 0; i < count; i++) {
+    const el = new THREE.Group();
+    el.position.y = (i + 1) * ELEM.front;
+    el.rotation.x = -i * 0.9 * DEG;
+    el.add(new THREE.Mesh(elementGeo, M.speaker));
+    const grille = new THREE.Mesh(grilleGeo, M.grille);
+    grille.position.set(0, -ELEM.front / 2, 0.003);
+    el.add(grille);
+    arr.add(el);
+  }
+  return { group: g, height: 0.05 + count * ELEM.front * k, width: ELEM.width * k };
+}
+
+/** Колонна: узкий корпус с вертикальным рядом динамиков на штанге. */
+function buildColumn() {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.45, 8), M.steel);
+  pole.position.y = 0.225;
+  g.add(pole);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.6, 0.15), M.speaker);
+  body.position.y = 0.45 + 0.8;
+  g.add(body);
+  const grille = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 1.56), M.grille);
+  grille.position.set(0, 1.25, 0.076);
+  g.add(grille);
+  return g;
+}
+
+/** Точечная колонка на треноге. */
+function buildTripod(height = 1.75) {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, height, 8), M.darkSteel);
+  pole.position.y = height / 2;
+  g.add(pole);
+  const legGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.85, 6);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.4;
+    const leg = new THREE.Mesh(legGeo, M.darkSteel);
+    leg.position.set(Math.cos(a) * 0.3, 0.3, Math.sin(a) * 0.3);
+    leg.lookAt(Math.cos(a) * 0.6, 0, Math.sin(a) * 0.6);
+    leg.rotateX(Math.PI / 2);
+    leg.rotation.order = 'YXZ';
+    g.add(leg);
+  }
+  const box = new THREE.Group();
+  box.position.y = height;
+  box.rotation.x = 4 * DEG;
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.66, 0.38), M.speaker);
+  cab.position.y = 0.33;
+  box.add(cab);
+  const grille = new THREE.Mesh(new THREE.PlaneGeometry(0.38, 0.42), M.grille);
+  grille.position.set(0, 0.24, 0.191);
+  box.add(grille);
+  const horn = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.14, 0.02), M.black);
+  horn.position.set(0, 0.54, 0.191);
+  box.add(horn);
+  g.add(box);
+  return g;
+}
+
+/** Стек: сабы + две точечные колонки. Возвращает высоту верха. */
+function stackUnit(n) {
+  const unit = new THREE.Group();
+  unit.add(subStack(n));
+  const top1 = buildPointSource();
+  top1.position.y = n * SUB_H;
+  unit.add(top1);
+  const top2 = buildPointSource();
+  top2.position.set(0, n * SUB_H + 0.97, 0.03);
+  top2.rotation.x = 5 * DEG;
+  unit.add(top2);
+  return { unit, top: n * SUB_H + 0.97 + 0.95 };
 }
 
 /** Пульт звукорежиссёра (FOH): подиум, стол с микшерами, навес. Смотрит на сцену (−Z). */
@@ -205,12 +295,13 @@ export function buildPA(s, d) {
   const group = new THREE.Group();
   group.name = 'pa';
   const items = [];
-  const stats = { elements: 0, tops: 0, subs: 0, fills: 0, foh: false };
+  const stats = { elements: 0, compact: 0, columns: 0, tops: 0, subs: 0, fills: 0, sidefills: 0, foh: false };
   if (!s) return { group, items, stats };
   const S = d.stage;
+  const speaker = (it) => items.push({ cat: 'Звук', speaker: true, ...it });
 
   for (const side of [-1, 1]) {
-    const tag = side < 0 ? 'L' : 'R';
+    const tag = side < 0 ? 'l' : 'r';
     const name = side < 0 ? 'левый' : 'правый';
     if (s.system === 'line' && s.hungOnWings) {
       // Подвес на крыльях фермы
@@ -221,8 +312,7 @@ export function buildPA(s, d) {
       hangHardware(group, side * s.paX, s.hangTop, s.paZ);
       stats.elements += s.boxes;
       if (s.subs > 0) {
-        const stack = subStack(s.subs);
-        items.push({ id: `subs-${tag.toLowerCase()}`, label: `Сабы ${name}`, cat: 'Звук', object: stack, surface: 'ground', home: [side * s.paX, s.paZ + 0.25], homeRot: 0 });
+        speaker({ id: `subs-${tag}`, label: `Сабы ${name}`, object: subStack(s.subs), surface: 'ground', home: [side * s.paX, s.paZ + 0.25], homeRot: 0, supports: [sup(0, 0, 1.2, 0.8, s.subs * SUB_H)] });
         stats.subs += s.subs;
       }
     } else if (s.system === 'line') {
@@ -234,28 +324,57 @@ export function buildPA(s, d) {
       la.position.set(0, s.hangTop, 1.1);
       unit.add(la);
       hangHardware(unit, 0, s.hangTop, 1.1);
+      const supports = [];
       if (s.subs > 0) {
         const stack = subStack(s.subs);
         stack.position.z = 1.55;
         unit.add(stack);
+        supports.push(sup(0, 1.55, 1.2, 0.8, s.subs * SUB_H));
       }
-      items.push({ id: `pa-${tag.toLowerCase()}`, label: `PA-тауэр ${name}`, cat: 'Звук', object: unit, surface: 'ground', home: [side * s.paX, S.front - 0.6], homeRot: -side * 6 });
+      speaker({ id: `pa-${tag}`, label: `PA-тауэр ${name}`, object: unit, surface: 'ground', home: [side * s.paX, S.front - 0.6], homeRot: -side * 6, supports });
       stats.elements += s.boxes;
       stats.subs += s.subs;
     } else if (s.system === 'stack') {
-      const unit = new THREE.Group();
       const n = Math.max(1, s.subs);
-      unit.add(subStack(n));
-      const top1 = buildPointSource();
-      top1.position.y = n * 0.58;
-      unit.add(top1);
-      const top2 = buildPointSource();
-      top2.position.set(0, n * 0.58 + 0.97, 0.03);
-      top2.rotation.x = 5 * DEG;
-      unit.add(top2);
-      items.push({ id: `pa-${tag.toLowerCase()}`, label: `Стек ${name}`, cat: 'Звук', object: unit, surface: 'ground', home: [side * s.paX, S.front + 0.4], homeRot: -side * 6 });
+      const { unit, top } = stackUnit(n);
+      speaker({ id: `pa-${tag}`, label: `Стек ${name}`, object: unit, surface: 'ground', home: [side * s.paX, S.front + 0.4], homeRot: -side * 6, supports: [sup(0, 0, 1.2, 0.8, n * SUB_H), sup(0, 0.03, 0.62, 0.55, top)] });
       stats.tops += 2;
       stats.subs += n;
+    } else if (s.system === 'ground') {
+      const n = Math.max(1, s.subs);
+      const unit = new THREE.Group();
+      unit.add(subStack(n));
+      const arr = buildGroundArray(s.boxes);
+      arr.group.position.y = n * SUB_H;
+      unit.add(arr.group);
+      speaker({ id: `pa-${tag}`, label: `Граунд-стек ${name}`, object: unit, surface: 'ground', home: [side * s.paX, S.front + 0.4], homeRot: -side * 6, supports: [sup(0, 0, 1.2, 0.8, n * SUB_H), sup(0, 0, arr.width, 0.4, n * SUB_H + arr.height)] });
+      stats.compact += s.boxes;
+      stats.subs += n;
+    } else if (s.system === 'column') {
+      const n = Math.max(1, s.subs);
+      const unit = new THREE.Group();
+      unit.add(subStack(n));
+      const col = buildColumn();
+      col.position.y = n * SUB_H;
+      unit.add(col);
+      const top = n * SUB_H;
+      speaker({ id: `pa-${tag}`, label: `Колонна ${name}`, object: unit, surface: 'ground', home: [side * s.paX, S.front + 0.4], homeRot: -side * 6, supports: [sup(-0.39, 0, 0.42, 0.8, top), sup(0.39, 0, 0.42, 0.8, top)] });
+      stats.columns += 1;
+      stats.subs += n;
+    } else if (s.system === 'tripod') {
+      const unit = new THREE.Group();
+      unit.add(buildTripod());
+      const supports = [];
+      if (s.subs > 0) {
+        const sx = -side * 1.05; // сабы — ближе к центру
+        const stack = subStack(s.subs);
+        stack.position.x = sx;
+        unit.add(stack);
+        supports.push(sup(sx, 0, 1.2, 0.8, s.subs * SUB_H));
+      }
+      speaker({ id: `pa-${tag}`, label: `Колонка на стойке ${name[0] === 'л' ? 'левая' : 'правая'}`, object: unit, surface: 'ground', home: [side * s.paX, S.front + 0.5], homeRot: -side * 10, supports });
+      stats.tops += 1;
+      stats.subs += s.subs;
     }
   }
 
@@ -263,6 +382,7 @@ export function buildPA(s, d) {
   if (s.frontSubs > 0) {
     const row = new THREE.Group();
     const n = s.frontSubs;
+    const supports = [sup(0, 0, n * 1.25 - 0.05, 0.8, SUB_H)];
     for (let i = 0; i < n; i++) {
       const x = (i - (n - 1) / 2) * 1.25;
       const sub = buildSub();
@@ -270,25 +390,37 @@ export function buildPA(s, d) {
       row.add(sub);
       if (s.fills && n >= 2 && (i === 1 || i === n - 2 || n <= 3)) {
         const ff = buildFrontFill();
-        ff.position.set(x, 0.58, 0.05);
+        ff.position.set(x, SUB_H, 0.05);
         row.add(ff);
+        supports.push(sup(x, 0.05, 0.4, 0.3, SUB_H + 0.26));
         stats.fills++;
       }
     }
-    items.push({ id: 'subs-front', label: 'Линия сабов', cat: 'Звук', object: row, surface: 'ground', home: [0, S.front + 0.75], homeRot: 0 });
+    speaker({ id: 'subs-front', label: 'Линия сабов', object: row, surface: 'ground', home: [0, S.front + 0.75], homeRot: 0, supports });
     stats.subs += n;
   } else if (s.fills) {
     for (const side of [-1, 1]) {
       const ff = buildFrontFill();
       const wrap = new THREE.Group();
       wrap.add(ff);
-      items.push({ id: `fill-${side < 0 ? 'l' : 'r'}`, label: `Фронт-фил ${side < 0 ? 'левый' : 'правый'}`, cat: 'Звук', object: wrap, surface: 'stage', home: [side * S.W * 0.22, S.front - 0.35], homeRot: 0 });
+      speaker({ id: `fill-${side < 0 ? 'l' : 'r'}`, label: `Фронт-фил ${side < 0 ? 'левый' : 'правый'}`, object: wrap, surface: 'stage', home: [side * S.W * 0.22, S.front - 0.35], homeRot: 0, supports: [sup(0, 0, 0.4, 0.3, 0.26)] });
       stats.fills++;
     }
   }
 
+  // Сайдфилы: стеки по краям сцены, смотрят в центр
+  if (s.sidefills) {
+    for (const side of [-1, 1]) {
+      const { unit, top } = stackUnit(1);
+      speaker({ id: `sf-${side < 0 ? 'l' : 'r'}`, label: `Сайдфил ${side < 0 ? 'левый' : 'правый'}`, object: unit, surface: 'stage', home: [side * (S.hw - 0.8), Math.max(S.back + 1.5, S.front - 3)], homeRot: -side * 90, supports: [sup(0, 0, 1.2, 0.8, SUB_H), sup(0, 0.03, 0.62, 0.55, top)] });
+      stats.sidefills++;
+      stats.tops += 2;
+      stats.subs += 1;
+    }
+  }
+
   if (s.foh) {
-    items.push({ id: 'foh', label: 'Пульт FOH', cat: 'Звук', object: buildFOH(), surface: 'ground', home: [0, d.foh.z], homeRot: 0 });
+    items.push({ id: 'foh', label: 'Пульт FOH', cat: 'Звук', object: buildFOH(), surface: 'ground', home: [0, d.foh.z], homeRot: 0, supports: [sup(0, 0.9, 4.2, 1.2, 0.3)] });
     stats.foh = true;
   }
 
