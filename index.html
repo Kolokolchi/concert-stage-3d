@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pink Noise · Конструктор сцены</title>
+  <meta name="description" content="Конструктор концертной сцены в браузере: площадка, сцена, ферма, свет, звук, расстановка на плане и шоу со светом, музыкой и LED.">
+  <link rel="icon" type="image/png" href="assets/logo-64.png">
+  <link rel="stylesheet" href="src/style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="hud">
+    <div class="hud-row">
+      <span id="beat-dot"></span>
+      <span id="hud-bpm">124 BPM</span>
+      <span id="hud-scene">—</span>
+      <span id="hud-fps"></span>
+    </div>
+    <div class="hud-hint" id="hud-hint"></div>
+  </div>
+
+  <div id="plan-label" hidden></div>
+  <div id="plan-scale" hidden></div>
+
+  <aside id="panel" aria-label="Конструктор сцены"></aside>
+  <button id="panel-toggle" type="button" title="Показать/скрыть панель (H)" aria-label="Показать или скрыть панель">☰</button>
+
+  <div id="loader"><div class="badge big"><img src="assets/logo-512.webp" alt="Pink Noise"></div><div class="ld-t">Собираем сцену…</div></div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
